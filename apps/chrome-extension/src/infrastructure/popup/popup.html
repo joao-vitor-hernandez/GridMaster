@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>GridMaster</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-copy">
+            <h1 class="brand-title">GridMaster</h1>
+            <p class="brand-subtitle">Verificação matemática · 0 erros</p>
+          </div>
+        </div>
+        <span id="solved-counter" class="stat-pill" title="Total de puzzles resolvidos">
+          0 resolvidos
+        </span>
+      </header>
+
+      <section class="status-card" aria-live="polite">
+        <div class="status-row">
+          <span id="status-dot" class="status-dot" data-state="scanning" aria-hidden="true"></span>
+          <span id="detected-game" class="detected-title">Inspecionando aba...</span>
+        </div>
+        <p id="detected-meta" class="detected-meta">
+          Abra Queens, Tango, Zip ou Mini Sudoku para analisar o tabuleiro.
+        </p>
+      </section>
+
+      <section class="actions-group" aria-label="Ações do solver">
+        <button id="solve-btn" type="button" class="btn-primary" disabled>
+          Mostrar Guia Visual
+        </button>
+        <button id="clear-btn" type="button" class="btn-secondary">
+          Limpar Guia
+        </button>
+      </section>
+
+      <p id="telemetry-banner" class="telemetry-banner" hidden></p>
+
+      <details class="settings-disclosure">
+        <summary>Ajustes de execução e cadência</summary>
+        <div class="disclosure-body">
+          <div class="field-group">
+            <label for="mode-select" class="field-label">Modo de atuação</label>
+            <select id="mode-select" class="field-control">
+              <option value="guide-overlay">Guia Visual SVG (Recomendado)</option>
+              <option value="auto-execute">Auto-Execução Humanizada</option>
+            </select>
+          </div>
+
+          <div id="cadence-group" class="field-group">
+            <label for="cadence-select" class="field-label">Perfil de velocidade</label>
+            <select id="cadence-select" class="field-control">
+              <option value="fast-human">Rápido Humano (~1.4s + toques)</option>
+              <option value="natural">Natural (~2.5s + toques)</option>
+              <option value="instant-dev">Instantâneo (Teste Local)</option>
+            </select>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <script type="module" src="./popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,299 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+import { describe, expect, it } from 'vitest';
+import {
+  DomAutoExecutorAdapter,
+  DomBoardExtractorAdapter,
+  DomGridLocator,
+  SvgOverlayPresenterAdapter,
+} from '../../src/adapters/index.js';
+import {
+  HumanCadenceScheduler,
+  SolvePuzzleUseCase,
+} from '../../src/application/index.js';
+import type {
+  MiniSudokuBoard,
+  QueensBoard,
+  TangoBoard,
+  ZipBoard,
+} from '../../src/domain/types.js';
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const fixturesDir = resolve(currentDir, '../../../../test-fixtures/puzzles');
+
+function loadFixtureBoard<T>(relPath: string): { board: T; expectedSolution: unknown } {
+  return JSON.parse(readFileSync(resolve(fixturesDir, relPath), 'utf-8')) as {
+    board: T;
+    expectedSolution: unknown;
+  };
+}
+
+describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Auto-Execution', () => {
+  const solveUseCase = new SolvePuzzleUseCase();
+  const instantScheduler = new HumanCadenceScheduler(() => 0.5);
+
+  it('should extract LinkedIn Queens DOM (.queens-grid + .cell-color-*), render SVG crowns, and handle 2-click X->Queen promotion', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<QueensBoard>(
+      'queens/queens-5x5-standard.json',
+    );
+    const dom = new JSDOM('<!DOCTYPE html><html><body><div class="queens-grid"></div></body></html>', {
+      url: 'https://www.linkedin.com/games/queens/',
+    });
+    const doc = dom.window.document;
+    // Polyfill globals used by DOM events in Node environment
+    globalThis.MouseEvent = dom.window.MouseEvent;
+    globalThis.KeyboardEvent = dom.window.KeyboardEvent;
+
+    const gridEl = doc.querySelector<HTMLElement>('.queens-grid')!;
+    let idx = 0;
+    for (let r = 0; r < board.size; r++) {
+      for (let c = 0; c < board.size; c++) {
+        const cell = doc.createElement('div');
+        cell.className = `queens-cell-with-border cell-color-${board.regions[r]![c]!}`;
+        cell.dataset['cellIdx'] = String(idx++);
+
+        // Realistic LinkedIn 2-click Queens cycle: Empty -> Cross (1st click) -> Queen (2nd click)
+        let clicks = 0;
+        cell.addEventListener('click', () => {
+          clicks = (clicks + 1) % 3;
+          if (clicks === 1) {
+            cell.dataset['state'] = 'CROSS';
+            cell.setAttribute('aria-label', `Row ${r + 1}, Col ${c + 1}, Marked X`);
+          } else if (clicks === 2) {
+            cell.dataset['state'] = 'QUEEN';
+            cell.setAttribute('aria-label', `Row ${r + 1}, Col ${c + 1}, Queen`);
+          } else {
+            delete cell.dataset['state'];
+            cell.removeAttribute('aria-label');
+          }
+        });
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator);
+    const executor = new DomAutoExecutorAdapter(doc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    expect(extracted.kind).toBe('queens');
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+
+    // 1. Verify SVG Overlay Guide
+    await overlay.presentGuide(extracted, plan);
+    const svgEl = doc.getElementById('gridmaster-solution-overlay');
+    expect(svgEl).not.toBeNull();
+    expect(svgEl?.querySelectorAll('[data-guide-step="queen"]')).toHaveLength(5);
+
+    // 2. Verify Closed-Loop Auto-Execution promotes all 5 target cells through X -> QUEEN
+    const schedule = instantScheduler.schedule(plan.steps, 'instant-dev');
+    await executor.execute(extracted, plan, schedule);
+
+    const located = locator.locate(doc)!;
+    const placedQueens: Array<{ row: number; col: number }> = [];
+    for (let r = 0; r < board.size; r++) {
+      for (let c = 0; c < board.size; c++) {
+        if (extractor.cellHasQueen(located.cells[r]![c]!)) {
+          placedQueens.push({ row: r, col: c });
+        }
+      }
+    }
+    expect({ kind: 'queens', queens: placedQueens }).toEqual(expectedSolution);
+
+    await overlay.clearGuide();
+    expect(doc.getElementById('gridmaster-solution-overlay')).toBeNull();
+  });
+
+  it('should extract LinkedIn Tango DOM (.lotka-grid + edge connectors =/x) inside a child game iframe and cycle Empty->SUN->MOON', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<TangoBoard>(
+      'tango/tango-6x6-connectors.json',
+    );
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><iframe id="game-frame"></iframe></body></html>',
+      { url: 'https://www.linkedin.com/games/tango/' },
+    );
+    globalThis.MouseEvent = dom.window.MouseEvent;
+
+    const topDoc = dom.window.document;
+    const iframe = topDoc.getElementById('game-frame') as HTMLIFrameElement;
+    const frameDoc = iframe.contentDocument!;
+    frameDoc.body.innerHTML = '<div class="lotka-grid"></div>';
+    const gridEl = frameDoc.querySelector<HTMLElement>('.lotka-grid')!;
+
+    for (let r = 0; r < board.size; r++) {
+      for (let c = 0; c < board.size; c++) {
+        const cell = frameDoc.createElement('div');
+        cell.className = 'lotka-cell';
+        cell.dataset['row'] = String(r);
+        cell.dataset['col'] = String(c);
+
+        const given = board.grid[r]![c];
+        if (given) {
+          cell.classList.add('lotka-cell--locked');
+          cell.dataset['symbol'] = given;
+        } else {
+          let state = 0; // 0 = empty, 1 = SUN, 2 = MOON
+          cell.addEventListener('click', () => {
+            state = (state + 1) % 3;
+            if (state === 1) cell.dataset['symbol'] = 'SUN';
+            else if (state === 2) cell.dataset['symbol'] = 'MOON';
+            else delete cell.dataset['symbol'];
+          });
+        }
+
+        // Attach right/bottom edge connectors matching this cell
+        for (const conn of board.connectors) {
+          if (conn.r1 === r && conn.c1 === c) {
+            const edge = frameDoc.createElement('span');
+            const dir = conn.r2 > r ? 'bottom' : 'right';
+            edge.className = `lotka-cell-edge lotka-cell-edge--${dir}`;
+            edge.textContent = conn.type === 'EQUAL' ? '=' : '×';
+            cell.appendChild(edge);
+          }
+        }
+
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    // Pass topDoc to prove DomGridLocator traverses into same-origin child game iframe!
+    const extractor = new DomBoardExtractorAdapter(topDoc, locator);
+    const executor = new DomAutoExecutorAdapter(topDoc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    expect(extracted.kind).toBe('tango');
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+
+    const schedule = instantScheduler.schedule(plan.steps, 'instant-dev');
+    await executor.execute(extracted, plan, schedule);
+
+    const located = locator.locate(topDoc)!;
+    const finalGrid = located.cells.map((row) =>
+      row.map((cell) => extractor.detectTangoSymbol(cell)),
+    );
+    expect({ kind: 'tango', grid: finalGrid }).toEqual(expectedSolution);
+  });
+
+  it('should extract LinkedIn Zip DOM (.trail-grid + checkpoints + walls), draw SVG polyline, and simulate continuous drag', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<ZipBoard>(
+      'zip/zip-5x5-walled.json',
+    );
+    const dom = new JSDOM('<!DOCTYPE html><html><body><div class="trail-grid"></div></body></html>', {
+      url: 'https://www.linkedin.com/games/zip/',
+    });
+    globalThis.MouseEvent = dom.window.MouseEvent;
+
+    const doc = dom.window.document;
+    const gridEl = doc.querySelector<HTMLElement>('.trail-grid')!;
+    const draggedCoords: Array<{ row: number; col: number }> = [];
+
+    for (let r = 0; r < board.rows; r++) {
+      for (let c = 0; c < board.cols; c++) {
+        const cell = doc.createElement('div');
+        cell.className = 'trail-cell';
+        cell.dataset['row'] = String(r);
+        cell.dataset['col'] = String(c);
+
+        const cp = board.checkpoints.find((p) => p.row === r && p.col === c);
+        if (cp) {
+          const numSpan = doc.createElement('span');
+          numSpan.className = 'trail-cell-number';
+          numSpan.textContent = String(cp.number);
+          cell.appendChild(numSpan);
+        }
+
+        const wallDirs: string[] = [];
+        for (const w of board.walls) {
+          if (w.r1 === r && w.c1 === c) {
+            if (w.r2 === r && w.c2 === c + 1) wallDirs.push('right');
+            if (w.r2 === r + 1 && w.c2 === c) wallDirs.push('bottom');
+          }
+        }
+        if (wallDirs.length > 0) {
+          cell.dataset['walls'] = wallDirs.join(',');
+        }
+
+        cell.addEventListener('mousedown', () => draggedCoords.push({ row: r, col: c }));
+        cell.addEventListener('mousemove', () => draggedCoords.push({ row: r, col: c }));
+
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator);
+    const executor = new DomAutoExecutorAdapter(doc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+
+    await overlay.presentGuide(extracted, plan);
+    expect(doc.querySelectorAll('[data-guide-step="zip-path"] polyline')).toHaveLength(2);
+
+    const schedule = instantScheduler.schedule(plan.steps, 'instant-dev');
+    await executor.execute(extracted, plan, schedule);
+    expect({ kind: 'zip', path: draggedCoords }).toEqual(expectedSolution);
+  });
+
+  it('should extract Mini Sudoku 6x6 DOM and enter missing digits via keyboard/numpad events', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<MiniSudokuBoard>(
+      'mini-sudoku/mini-sudoku-6x6-standard.json',
+    );
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div class="mini-sudoku-grid"></div></body></html>',
+      { url: 'https://www.linkedin.com/games/mini-sudoku/' },
+    );
+    globalThis.MouseEvent = dom.window.MouseEvent;
+    globalThis.KeyboardEvent = dom.window.KeyboardEvent;
+
+    const doc = dom.window.document;
+    const gridEl = doc.querySelector<HTMLElement>('.mini-sudoku-grid')!;
+
+    for (let r = 0; r < board.size; r++) {
+      for (let c = 0; c < board.size; c++) {
+        const cell = doc.createElement('div');
+        cell.className = 'mini-sudoku-cell';
+        cell.dataset['row'] = String(r);
+        cell.dataset['col'] = String(c);
+
+        const given = board.grid[r]![c];
+        if (given !== null && given !== undefined) {
+          cell.dataset['locked'] = 'true';
+          cell.textContent = String(given);
+        } else {
+          cell.addEventListener('keydown', (ev) => {
+            if (/^[1-6]$/.test(ev.key)) {
+              cell.textContent = ev.key;
+            }
+          });
+        }
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const executor = new DomAutoExecutorAdapter(doc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+
+    const schedule = instantScheduler.schedule(plan.steps, 'instant-dev');
+    await executor.execute(extracted, plan, schedule);
+
+    const located = locator.locate(doc)!;
+    const finalDigits = located.cells.map((row) =>
+      row.map((cell) => Number.parseInt(cell.textContent ?? '0', 10)),
+    );
+    expect({ kind: 'mini-sudoku', grid: finalDigits }).toEqual(expectedSolution);
+  });
+});

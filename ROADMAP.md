@@ -46,20 +46,20 @@ flowchart LR
 
 ---
 
-## Fase 2 — Extensão Chrome (Manifest V3) (Próxima)
+## Fase 2 — Extensão Chrome (Manifest V3) (Concluída)
 *Objetivo: Entregar a extensão funcional, rápida, segura e com UI refinada para uso diário e futura publicação na Chrome Web Store.*
 
-- [ ] Configurar projeto `apps/chrome-extension/` (TypeScript + Vite + Manifest V3 com permissões mínimas `activeTab` e `storage`).
-- [ ] Implementar `DomBoardExtractorAdapter` resiliente (extração geométrica/estrutural de *Queens*, *Tango*, *Zip* e *Mini Sudoku*, incluindo suporte a *iframes* da página).
-- [ ] Implementar `SvgOverlayPresenterAdapter` (modo **Guia Visual**: desenha coroas, sóis/luas e linha vetorial do *Zip* sobre o tabuleiro sem bloquear cliques).
-- [ ] Implementar `DomAutoExecutorAdapter` (modo **Auto-Solve** com cadência humanizada configurável e botão de abortar).
-- [ ] Construir Popup / Side Panel aplicando as **7 Leis de UX** e direção de arte *Anti-Slop* (detecção automática do jogo aberto, 1 CTA primário claro, tema claro/escuro).
-- [ ] Criar ícones reais nas dimensões exatas (`16x16`, `48x48`, `128x128`) e testes de integração/E2E (Playwright).
-- **Critério de Pronto (DoD):** Extensão instalável via `chrome://extensions` (*Load unpacked*), resolvendo os jogos ao vivo sem erros.
+- [x] Configurar projeto `apps/chrome-extension/` (TypeScript + Vite + Manifest V3 com permissões mínimas `storage` e escopo estrito `/games/*`).
+- [x] Implementar `DomBoardExtractorAdapter` resiliente (extração geométrica/estrutural de *Queens*, *Tango*, *Zip* e *Mini Sudoku*, incluindo suporte a *iframes* da página).
+- [x] Implementar `SvgOverlayPresenterAdapter` (modo **Guia Visual**: desenha coroas, sóis/luas e linha vetorial do *Zip* sobre o tabuleiro sem bloquear cliques).
+- [x] Implementar `DomAutoExecutorAdapter` (modo **Auto-Solve** com cadência humanizada configurável, feedback em malha fechada e botão de abortar).
+- [x] Construir Popup UI aplicando as **7 Leis de UX**, `modern-web-guidance` (`dark-mode` + `accordion`) e direção de arte *Anti-Slop* (detecção automática do jogo aberto, 1 CTA primário claro, tema claro/escuro).
+- [x] Criar ícones PNG reais nas dimensões exatas (`16x16`, `48x48`, `128x128`), documentação `CHROMEWEBSTORE.md` e testes de integração DOM + auditoria do pacote `dist/`.
+- **Critério de Pronto (DoD):** Extensão instalável via `chrome://extensions` (*Load unpacked* apontando para `apps/chrome-extension/dist`), resolvendo os jogos sem erros.
 
 ---
 
-## Fase 3 — App Android Nativo: Projeto, Domínio Kotlin e Visão Computacional
+## Fase 3 — App Android Nativo: Projeto, Domínio Kotlin e Visão Computacional (Próxima)
 *Objetivo: Criar a base nativa Android e garantir que o celular consiga "enxergar" qualquer tabuleiro na tela com 100% de exatidão.*
 
 - [ ] Criar projeto `apps/android-app/` em **Kotlin + Jetpack Compose** configurando os *Product Flavors*:
