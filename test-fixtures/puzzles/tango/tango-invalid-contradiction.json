@@ -1,0 +1,21 @@
+{
+  "id": "tango-invalid-contradiction",
+  "description": "Unsolvable 6x6 Tango board where EQUAL connectors force three consecutive SUNs",
+  "expectValid": false,
+  "board": {
+    "kind": "tango",
+    "size": 6,
+    "grid": [
+      ["SUN", null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null]
+    ],
+    "connectors": [
+      { "r1": 0, "c1": 0, "r2": 0, "c2": 1, "type": "EQUAL" },
+      { "r1": 0, "c1": 1, "r2": 0, "c2": 2, "type": "EQUAL" }
+    ]
+  }
+}

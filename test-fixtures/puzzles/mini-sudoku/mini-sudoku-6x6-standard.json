@@ -1,0 +1,30 @@
+{
+  "id": "mini-sudoku-6x6-standard",
+  "description": "6x6 Mini Sudoku with 2x3 boxes and unique naked-single cascade solution",
+  "expectValid": true,
+  "board": {
+    "kind": "mini-sudoku",
+    "size": 6,
+    "boxRows": 2,
+    "boxCols": 3,
+    "grid": [
+      [1, null, 3, null, 5, null],
+      [4, 5, null, 1, null, 3],
+      [2, null, 1, null, 6, null],
+      [5, 6, null, 2, null, 1],
+      [3, null, null, 6, 4, null],
+      [null, 4, 5, null, null, 2]
+    ]
+  },
+  "expectedSolution": {
+    "kind": "mini-sudoku",
+    "grid": [
+      [1, 2, 3, 4, 5, 6],
+      [4, 5, 6, 1, 2, 3],
+      [2, 3, 1, 5, 6, 4],
+      [5, 6, 4, 2, 3, 1],
+      [3, 1, 2, 6, 4, 5],
+      [6, 4, 5, 3, 1, 2]
+    ]
+  }
+}

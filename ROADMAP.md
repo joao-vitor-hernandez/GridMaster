@@ -18,7 +18,7 @@ flowchart LR
 
 ---
 
-## Fase 0 — Fundação, Arquitetura e Governança (Atual)
+## Fase 0 — Fundação, Arquitetura e Governança (Concluída)
 *Objetivo: Definir padrões limpos, blindar regras das lojas antes de codar e preparar o repositório para versionamento privado/proprietário no GitHub.*
 
 - [x] Inicializar repositório Git (`main`) sem licença aberta (*No License / All Rights Reserved*).
@@ -30,23 +30,23 @@ flowchart LR
 
 ---
 
-## Fase 1 — Núcleo Matemático (`Domain Layer`) & Fixtures Canônicas
+## Fase 1 — Núcleo Matemático (`Domain Layer`) & Fixtures Canônicas (Concluída)
 *Objetivo: Construir os "cérebros" 100% determinísticos (< 5 ms) e o verificador anti-erro antes de qualquer interface gráfica.*
 
-- [ ] Criar pasta `test-fixtures/puzzles/` com tabuleiros reais em JSON (casos fáceis, médios, difíceis e tabuleiros inválidos) para:
-  - [ ] **Queens** (regiões coloridas, restrição de linha/coluna e vizinhança diagonal/ortogonal).
-  - [ ] **Tango** (sóis/luas, limite de adjacência dupla, paridade e conectores `=` / `×`).
-  - [ ] **Zip** (grade com paredes entre células e sequência ordenada de checkpoints `1..K`).
-  - [ ] **Mini Sudoku** (grade `6x6` com sub-blocos `2x3`).
-- [ ] Implementar entidades imutáveis de Domínio e `SolutionVerifier` (dupla checagem obrigatória de erro zero).
-- [ ] Implementar `QueensSolver`, `TangoSolver`, `ZipSolver` e `MiniSudokuSolver` em TypeScript (`apps/chrome-extension/src/domain/`).
-- [ ] Implementar `HumanCadenceScheduler` na camada `application/` (cálculo de intervalos humanizados com *jitter*).
-- [ ] Escrever suíte de Testes Unitários (Vitest) cobrindo 100% dos Solvers e Verificadores.
+- [x] Criar pasta `test-fixtures/puzzles/` com tabuleiros reais em JSON (casos fáceis, médios, difíceis e tabuleiros inválidos) para:
+  - [x] **Queens** (regiões coloridas, restrição de linha/coluna e vizinhança diagonal/ortogonal).
+  - [x] **Tango** (sóis/luas, limite de adjacência dupla, paridade e conectores `=` / `×`).
+  - [x] **Zip** (grade com paredes entre células e sequência ordenada de checkpoints `1..K`).
+  - [x] **Mini Sudoku** (grade `6x6` com sub-blocos `2x3`).
+- [x] Implementar entidades imutáveis de Domínio e `SolutionVerifier` (dupla checagem obrigatória de erro zero).
+- [x] Implementar `QueensSolver`, `TangoSolver`, `ZipSolver` e `MiniSudokuSolver` em TypeScript (`apps/chrome-extension/src/domain/`).
+- [x] Implementar `HumanCadenceScheduler` na camada `application/` (cálculo de intervalos humanizados com *jitter*).
+- [x] Escrever suíte de Testes Unitários (Vitest) cobrindo 100% dos Solvers e Verificadores.
 - **Critério de Pronto (DoD):** Todos os solvers resolvendo 100% das fixtures em `< 5 ms` com zero falsos positivos.
 
 ---
 
-## Fase 2 — Extensão Chrome (Manifest V3)
+## Fase 2 — Extensão Chrome (Manifest V3) (Próxima)
 *Objetivo: Entregar a extensão funcional, rápida, segura e com UI refinada para uso diário e futura publicação na Chrome Web Store.*
 
 - [ ] Configurar projeto `apps/chrome-extension/` (TypeScript + Vite + Manifest V3 com permissões mínimas `activeTab` e `storage`).

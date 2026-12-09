@@ -1,0 +1,18 @@
+{
+  "id": "zip-invalid-walled-off",
+  "description": "Unsolvable 4x4 Zip board where non-terminal cell (0,3) is completely sealed by walls",
+  "expectValid": false,
+  "board": {
+    "kind": "zip",
+    "rows": 4,
+    "cols": 4,
+    "checkpoints": [
+      { "number": 1, "row": 0, "col": 0 },
+      { "number": 2, "row": 3, "col": 3 }
+    ],
+    "walls": [
+      { "r1": 0, "c1": 2, "r2": 0, "c2": 3 },
+      { "r1": 0, "c1": 3, "r2": 1, "c2": 3 }
+    ]
+  }
+}

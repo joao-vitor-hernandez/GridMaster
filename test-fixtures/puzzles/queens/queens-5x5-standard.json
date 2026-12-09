@@ -1,0 +1,26 @@
+{
+  "id": "queens-5x5-standard",
+  "description": "5x5 Queens puzzle with 5 connected regions and a unique deductive solution",
+  "expectValid": true,
+  "board": {
+    "kind": "queens",
+    "size": 5,
+    "regions": [
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 1, 0],
+      [2, 0, 0, 1, 1],
+      [2, 0, 3, 1, 1],
+      [2, 2, 3, 3, 4]
+    ]
+  },
+  "expectedSolution": {
+    "kind": "queens",
+    "queens": [
+      { "row": 0, "col": 1 },
+      { "row": 1, "col": 3 },
+      { "row": 2, "col": 0 },
+      { "row": 3, "col": 2 },
+      { "row": 4, "col": 4 }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "mini-sudoku-6x6-hard",
+  "description": "6x6 Mini Sudoku with sparser givens requiring multi-constraint MRV deduction",
+  "expectValid": true,
+  "board": {
+    "kind": "mini-sudoku",
+    "size": 6,
+    "boxRows": 2,
+    "boxCols": 3,
+    "grid": [
+      [null, 2, null, 4, null, 6],
+      [4, null, 6, null, 2, null],
+      [null, 3, 1, null, null, 4],
+      [5, null, null, 2, 3, null],
+      [3, 1, null, null, 4, null],
+      [null, null, 5, 3, null, 2]
+    ]
+  },
+  "expectedSolution": {
+    "kind": "mini-sudoku",
+    "grid": [
+      [1, 2, 3, 4, 5, 6],
+      [4, 5, 6, 1, 2, 3],
+      [2, 3, 1, 5, 6, 4],
+      [5, 6, 4, 2, 3, 1],
+      [3, 1, 2, 6, 4, 5],
+      [6, 4, 5, 3, 1, 2]
+    ]
+  }
+}

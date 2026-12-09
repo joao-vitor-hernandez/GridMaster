@@ -1,0 +1,15 @@
+{
+  "id": "queens-invalid-adjacent-regions",
+  "description": "Unsolvable 4x4 Queens board with two diagonally adjacent single-cell regions (0,0) and (1,1)",
+  "expectValid": false,
+  "board": {
+    "kind": "queens",
+    "size": 4,
+    "regions": [
+      [0, 2, 2, 2],
+      [3, 1, 2, 2],
+      [3, 3, 2, 2],
+      [3, 3, 3, 2]
+    ]
+  }
+}

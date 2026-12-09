@@ -1,0 +1,42 @@
+{
+  "id": "tango-6x6-connectors",
+  "description": "6x6 Tango puzzle driven by EQUAL (=) and OPPOSITE (x) connectors with unique solution",
+  "expectValid": true,
+  "board": {
+    "kind": "tango",
+    "size": 6,
+    "grid": [
+      ["SUN", "SUN", null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, "SUN", "SUN", null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null]
+    ],
+    "connectors": [
+      { "r1": 0, "c1": 4, "r2": 0, "c2": 5, "type": "EQUAL" },
+      { "r1": 0, "c1": 0, "r2": 1, "c2": 0, "type": "OPPOSITE" },
+      { "r1": 0, "c1": 1, "r2": 1, "c2": 1, "type": "OPPOSITE" },
+      { "r1": 1, "c1": 4, "r2": 1, "c2": 5, "type": "EQUAL" },
+      { "r1": 1, "c1": 0, "r2": 2, "c2": 0, "type": "OPPOSITE" },
+      { "r1": 2, "c1": 0, "r2": 3, "c2": 0, "type": "OPPOSITE" },
+      { "r1": 3, "c1": 2, "r2": 3, "c2": 3, "type": "EQUAL" },
+      { "r1": 3, "c1": 3, "r2": 4, "c2": 3, "type": "EQUAL" },
+      { "r1": 3, "c1": 4, "r2": 4, "c2": 4, "type": "EQUAL" },
+      { "r1": 3, "c1": 2, "r2": 4, "c2": 2, "type": "OPPOSITE" },
+      { "r1": 4, "c1": 1, "r2": 4, "c2": 2, "type": "OPPOSITE" },
+      { "r1": 4, "c1": 0, "r2": 4, "c2": 1, "type": "OPPOSITE" }
+    ]
+  },
+  "expectedSolution": {
+    "kind": "tango",
+    "grid": [
+      ["SUN", "SUN", "MOON", "SUN", "MOON", "MOON"],
+      ["MOON", "MOON", "SUN", "MOON", "SUN", "SUN"],
+      ["SUN", "MOON", "SUN", "SUN", "MOON", "MOON"],
+      ["MOON", "SUN", "MOON", "MOON", "SUN", "SUN"],
+      ["SUN", "MOON", "SUN", "MOON", "SUN", "MOON"],
+      ["MOON", "SUN", "MOON", "SUN", "MOON", "SUN"]
+    ]
+  }
+}

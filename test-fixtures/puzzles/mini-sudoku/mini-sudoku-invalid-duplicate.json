@@ -1,0 +1,19 @@
+{
+  "id": "mini-sudoku-invalid-duplicate",
+  "description": "Unsolvable 6x6 Mini Sudoku with duplicate digit 5 inside top-left 2x3 box",
+  "expectValid": false,
+  "board": {
+    "kind": "mini-sudoku",
+    "size": 6,
+    "boxRows": 2,
+    "boxCols": 3,
+    "grid": [
+      [5, null, null, null, null, null],
+      [null, 5, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null],
+      [null, null, null, null, null, null]
+    ]
+  }
+}
