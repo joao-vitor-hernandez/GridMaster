@@ -461,4 +461,55 @@ describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Aut
     const plan = solveUseCase.solveBoard(extracted);
     expect(plan.solution).toEqual(expectedSolution);
   });
+
+  it('should NOT create false-positive Zip walls from uniform single-side CSS Grid borders (border-right/bottom: 3px) or display:none wall divs', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<ZipBoard>(
+      'zip/zip-3x3-open-terminal.json',
+    );
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div id="trail-grid"></div></body></html>',
+      { url: 'https://www.linkedin.com/games/zip/' },
+    );
+    const doc = dom.window.document;
+    const gridEl = doc.getElementById('trail-grid')!;
+
+    let idx = 0;
+    for (let r = 0; r < board.rows; r++) {
+      for (let c = 0; c < board.cols; c++) {
+        const cell = doc.createElement('div');
+        cell.className = 'trail-cell';
+        cell.dataset['cellIdx'] = String(idx++);
+        // Classic single-sided CSS gridlines that previously tricked top/left-only border sampling!
+        cell.style.borderTopWidth = '0px';
+        cell.style.borderLeftWidth = '0px';
+        cell.style.borderRightWidth = '3px';
+        cell.style.borderBottomWidth = '3px';
+
+        // Pre-rendered hidden wall placeholders on all 4 sides
+        for (const dir of ['top', 'right', 'bottom', 'left']) {
+          const hiddenWall = doc.createElement('div');
+          hiddenWall.className = `trail-cell-wall--${dir}`;
+          hiddenWall.style.display = 'none';
+          cell.appendChild(hiddenWall);
+        }
+
+        const cp = board.checkpoints.find((p) => p.row === r && p.col === c);
+        if (cp) {
+          const num = doc.createElement('span');
+          num.className = 'trail-cell-number';
+          num.textContent = String(cp.number);
+          cell.appendChild(num);
+        }
+
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const extractor = new DomBoardExtractorAdapter(doc);
+    const extracted = (await extractor.extractActiveBoard()) as ZipBoard;
+    expect(extracted.walls).toHaveLength(0);
+
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+  });
 });

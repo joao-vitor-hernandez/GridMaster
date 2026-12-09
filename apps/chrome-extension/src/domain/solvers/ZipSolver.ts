@@ -165,7 +165,9 @@ export class ZipSolver {
       const startAdj = neighbors[curr]!;
       for (let i = 0; i < startAdj.length; i++) {
         const nb = startAdj[i]!;
-        if (visited[nb] === 0) {
+        // Must seed from a non-terminal unvisited neighbor when remainingCount > 1,
+        // because the path cannot step onto or traverse through `endIdx` early!
+        if (visited[nb] === 0 && nb !== endIdx) {
           bfsStamp[nb] = stamp;
           bfsQueue[tail++] = nb;
           break;

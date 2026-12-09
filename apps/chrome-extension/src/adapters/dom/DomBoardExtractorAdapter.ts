@@ -544,6 +544,7 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     for (const wallEl of Array.from(
       located.container.querySelectorAll<HTMLElement>('[data-wall]'),
     )) {
+      if (!this.isWallElementVisible(wallEl, win)) continue;
       const r1 = Number.parseInt(wallEl.dataset['r1'] ?? '', 10);
       const c1 = Number.parseInt(wallEl.dataset['c1'] ?? '', 10);
       const r2 = Number.parseInt(wallEl.dataset['r2'] ?? '', 10);
@@ -553,31 +554,52 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       }
     }
 
-    // Compute baseline inner border thickness across cells to detect relative thick wall borders (>= 2.5px)
-    let baselineBorder = 1;
+    // Per-side 75th-percentile inner border baseline so uniform single-side CSS Grid borders
+    // (e.g. border-top: 0; border-right: 3px; border-bottom: 3px) NEVER create false walls!
+    let topThreshold = 3.5;
+    let rightThreshold = 3.5;
+    let bottomThreshold = 3.5;
+    let leftThreshold = 3.5;
+
     if (win) {
-      const samples: number[] = [];
+      const topSamples: number[] = [];
+      const rightSamples: number[] = [];
+      const bottomSamples: number[] = [];
+      const leftSamples: number[] = [];
+
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const st = win.getComputedStyle(located.cells[r]![c]!);
-          if (r > 0) samples.push(Number.parseFloat(st.borderTopWidth) || 0);
-          if (c > 0) samples.push(Number.parseFloat(st.borderLeftWidth) || 0);
+          if (r > 0) topSamples.push(Number.parseFloat(st.borderTopWidth) || 0);
+          if (c + 1 < cols) rightSamples.push(Number.parseFloat(st.borderRightWidth) || 0);
+          if (r + 1 < rows) bottomSamples.push(Number.parseFloat(st.borderBottomWidth) || 0);
+          if (c > 0) leftSamples.push(Number.parseFloat(st.borderLeftWidth) || 0);
         }
       }
-      if (samples.length > 0) {
-        samples.sort((a, b) => a - b);
-        baselineBorder = samples[Math.floor(samples.length * 0.25)] ?? 1;
-      }
+
+      const p75 = (arr: number[]): number => {
+        if (arr.length === 0) return 1;
+        const sorted = [...arr].sort((a, b) => a - b);
+        return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))] ?? 1;
+      };
+
+      topThreshold = Math.max(2.5, p75(topSamples) + 1.5);
+      rightThreshold = Math.max(2.5, p75(rightSamples) + 1.5);
+      bottomThreshold = Math.max(2.5, p75(bottomSamples) + 1.5);
+      leftThreshold = Math.max(2.5, p75(leftSamples) + 1.5);
     }
-    const wallBorderThreshold = Math.max(2.5, baselineBorder + 1.5);
 
     const seenCpNumbers = new Set<number>();
+
+    const hasVisibleMatchingChild = (cell: HTMLElement, selector: string): boolean => {
+      const matches = Array.from(cell.querySelectorAll<HTMLElement>(selector));
+      return matches.some((el) => this.isWallElementVisible(el, win));
+    };
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const cell = located.cells[r]![c]!;
 
-        // Checkpoint extraction (dataset, number child, visible text, or aria-label)
         const cpNum = this.extractZipCheckpointNumber(cell, rows * cols);
         if (cpNum !== null && !seenCpNumbers.has(cpNum)) {
           seenCpNumbers.add(cpNum);
@@ -592,26 +614,42 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
           wallsAttr.includes('top') ||
           cls.includes('wall-top') ||
           cls.includes('wall--top') ||
+          cls.includes('wall-up') ||
+          cls.includes('wall--up') ||
           /\b(?:wall|parede)[^,.]*(?:top|up|cima|superior)\b/.test(aria) ||
-          Boolean(cell.querySelector('.trail-cell-wall--top, .trail-cell-wall--up, [class*="wall-top" i], [class*="wall--top" i]'));
+          hasVisibleMatchingChild(
+            cell,
+            '.trail-cell-wall--top, .trail-cell-wall--up, [class*="wall-top" i], [class*="wall--top" i], [class*="wall-up" i], [class*="wall--up" i]',
+          );
         const hasRight =
           wallsAttr.includes('right') ||
           cls.includes('wall-right') ||
           cls.includes('wall--right') ||
           /\b(?:wall|parede)[^,.]*(?:right|direita)\b/.test(aria) ||
-          Boolean(cell.querySelector('.trail-cell-wall--right, [class*="wall-right" i], [class*="wall--right" i]'));
+          hasVisibleMatchingChild(
+            cell,
+            '.trail-cell-wall--right, [class*="wall-right" i], [class*="wall--right" i]',
+          );
         const hasBottom =
           wallsAttr.includes('bottom') ||
           cls.includes('wall-bottom') ||
           cls.includes('wall--bottom') ||
+          cls.includes('wall-down') ||
+          cls.includes('wall--down') ||
           /\b(?:wall|parede)[^,.]*(?:bottom|down|baixo|inferior)\b/.test(aria) ||
-          Boolean(cell.querySelector('.trail-cell-wall--bottom, .trail-cell-wall--down, [class*="wall-bottom" i], [class*="wall--bottom" i]'));
+          hasVisibleMatchingChild(
+            cell,
+            '.trail-cell-wall--bottom, .trail-cell-wall--down, [class*="wall-bottom" i], [class*="wall--bottom" i], [class*="wall-down" i], [class*="wall--down" i]',
+          );
         const hasLeft =
           wallsAttr.includes('left') ||
           cls.includes('wall-left') ||
           cls.includes('wall--left') ||
           /\b(?:wall|parede)[^,.]*(?:left|esquerda)\b/.test(aria) ||
-          Boolean(cell.querySelector('.trail-cell-wall--left, [class*="wall-left" i], [class*="wall--left" i]'));
+          hasVisibleMatchingChild(
+            cell,
+            '.trail-cell-wall--left, [class*="wall-left" i], [class*="wall--left" i]',
+          );
 
         if (hasTop && r > 0) addWall(r - 1, c, r, c);
         if (hasRight && c + 1 < cols) addWall(r, c, r, c + 1);
@@ -620,21 +658,24 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
 
         if (win) {
           const st = win.getComputedStyle(cell);
-          if (r > 0 && Number.parseFloat(st.borderTopWidth) >= wallBorderThreshold) {
+          if (r > 0 && Number.parseFloat(st.borderTopWidth) >= topThreshold) {
             addWall(r - 1, c, r, c);
           }
-          if (c + 1 < cols && Number.parseFloat(st.borderRightWidth) >= wallBorderThreshold) {
+          if (c + 1 < cols && Number.parseFloat(st.borderRightWidth) >= rightThreshold) {
             addWall(r, c, r, c + 1);
           }
-          if (r + 1 < rows && Number.parseFloat(st.borderBottomWidth) >= wallBorderThreshold) {
+          if (r + 1 < rows && Number.parseFloat(st.borderBottomWidth) >= bottomThreshold) {
             addWall(r, c, r + 1, c);
           }
-          if (c > 0 && Number.parseFloat(st.borderLeftWidth) >= wallBorderThreshold) {
+          if (c > 0 && Number.parseFloat(st.borderLeftWidth) >= leftThreshold) {
             addWall(r, c - 1, r, c);
           }
         }
       }
     }
+
+    // Geometric thin-bar wall detection for obfuscated CSS-module wall divs/lines
+    this.extractGeometricZipWalls(located, win, addWall);
 
     checkpoints.sort((a, b) => a.number - b.number);
 
@@ -645,6 +686,115 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       checkpoints,
       walls: Array.from(wallMap.values()),
     };
+  }
+
+  private isWallElementVisible(el: HTMLElement, win: Window | null): boolean {
+    if (el.hidden) return false;
+    const inlineDisplay = el.style.display;
+    const inlineVis = el.style.visibility;
+    const inlineOp = el.style.opacity;
+    if (inlineDisplay === 'none' || inlineVis === 'hidden' || inlineOp === '0') {
+      return false;
+    }
+    if (win) {
+      const st = win.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const op = Number.parseFloat(st.opacity);
+      if (!Number.isNaN(op) && op <= 0.05) return false;
+    }
+    return true;
+  }
+
+  private extractGeometricZipWalls(
+    located: LocatedDomGrid,
+    win: Window | null,
+    addWall: (r1: number, c1: number, r2: number, c2: number) => void,
+  ): void {
+    const firstRect = located.cells[0]?.[0]?.getBoundingClientRect();
+    if (!firstRect || firstRect.width <= 10 || firstRect.height <= 10) return;
+
+    const { rows, cols } = located;
+    const cellW = firstRect.width;
+    const cellH = firstRect.height;
+    const cellSet = new Set<Element>(located.cells.flat());
+
+    const rowCenterY: number[] = [];
+    const colCenterX: number[] = [];
+    for (let r = 0; r < rows; r++) {
+      const rr = located.cells[r]![0]!.getBoundingClientRect();
+      rowCenterY.push(rr.top + rr.height / 2);
+    }
+    for (let c = 0; c < cols; c++) {
+      const cr = located.cells[0]![c]!.getBoundingClientRect();
+      colCenterX.push(cr.left + cr.width / 2);
+    }
+
+    const rowBoundaryY: number[] = [];
+    for (let r = 0; r + 1 < rows; r++) {
+      const topCell = located.cells[r]![0]!.getBoundingClientRect();
+      const botCell = located.cells[r + 1]![0]!.getBoundingClientRect();
+      rowBoundaryY.push((topCell.bottom + botCell.top) / 2);
+    }
+
+    const colBoundaryX: number[] = [];
+    for (let c = 0; c + 1 < cols; c++) {
+      const leftCell = located.cells[0]![c]!.getBoundingClientRect();
+      const rightCell = located.cells[0]![c + 1]!.getBoundingClientRect();
+      colBoundaryX.push((leftCell.right + rightCell.left) / 2);
+    }
+
+    const tolX = Math.max(8, cellW * 0.2);
+    const tolY = Math.max(8, cellH * 0.2);
+
+    const allEls = Array.from(located.container.querySelectorAll<HTMLElement>('*'));
+    for (const el of allEls) {
+      if (cellSet.has(el) || el.id === 'gridmaster-solution-overlay') continue;
+      if (el.closest('#gridmaster-solution-overlay')) continue;
+      if (!this.isWallElementVisible(el, win)) continue;
+      if (Array.from(cellSet).some((c) => el.contains(c))) continue;
+
+      const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+      // Ignore active user-drawn trail snake / number badges
+      if (
+        cls.includes('number') ||
+        cls.includes('checkpoint') ||
+        cls.includes('snake') ||
+        cls.includes('trail-path')
+      ) {
+        continue;
+      }
+
+      const wr = el.getBoundingClientRect();
+      if (wr.width <= 0 || wr.height <= 0) continue;
+
+      // Vertical wall bar (thin width 2.5..15px, height >= 55% of a cell)
+      if (wr.width >= 2.5 && wr.width <= 15 && wr.height >= cellH * 0.55) {
+        const wx = wr.left + wr.width / 2;
+        const bc = colBoundaryX.findIndex((bx) => Math.abs(wx - bx) <= tolX);
+        if (bc !== -1) {
+          for (let r = 0; r < rows; r++) {
+            const cy = rowCenterY[r]!;
+            if (cy >= wr.top - 2 && cy <= wr.bottom + 2) {
+              addWall(r, bc, r, bc + 1);
+            }
+          }
+        }
+      }
+
+      // Horizontal wall bar (thin height 2.5..15px, width >= 55% of a cell)
+      if (wr.height >= 2.5 && wr.height <= 15 && wr.width >= cellW * 0.55) {
+        const wy = wr.top + wr.height / 2;
+        const br = rowBoundaryY.findIndex((by) => Math.abs(wy - by) <= tolY);
+        if (br !== -1) {
+          for (let c = 0; c < cols; c++) {
+            const cx = colCenterX[c]!;
+            if (cx >= wr.left - 2 && cx <= wr.right + 2) {
+              addWall(br, c, br + 1, c);
+            }
+          }
+        }
+      }
+    }
   }
 
   private extractZipCheckpointNumber(cell: HTMLElement, maxPossible: number): number | null {
