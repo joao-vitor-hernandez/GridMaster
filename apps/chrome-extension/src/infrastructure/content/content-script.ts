@@ -16,7 +16,7 @@ import type {
 
 const locator = new DomGridLocator();
 const extractor = new DomBoardExtractorAdapter(document, locator);
-const overlayPresenter = new SvgOverlayPresenterAdapter(document, locator);
+const overlayPresenter = new SvgOverlayPresenterAdapter(document, locator, extractor);
 const autoExecutor = new DomAutoExecutorAdapter(document, locator, extractor);
 const solveUseCase = new SolvePuzzleUseCase();
 const cadenceScheduler = new HumanCadenceScheduler();

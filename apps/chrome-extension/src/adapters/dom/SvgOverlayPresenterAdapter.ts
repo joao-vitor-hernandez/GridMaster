@@ -5,23 +5,40 @@ import type {
   SolutionPlan,
   SolutionStep,
 } from '../../domain/types.js';
+import { DomBoardExtractorAdapter } from './DomBoardExtractorAdapter.js';
 import { DomGridLocator, type LocatedDomGrid } from './DomGridLocator.js';
 
 const OVERLAY_ID = 'gridmaster-solution-overlay';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+/** ~50% translucent guide so the user can always see the underlying cell & input */
+export const GUIDE_STEP_OPACITY = '0.5';
+
+interface ReactiveCellBinding {
+  readonly element: SVGGElement;
+  readonly isCompleted: () => boolean;
+}
 
 /**
- * Hexagonal Adapter: Renders a high-contrast, pointer-transparent SVG Visual Guide
- * directly aligned over the active puzzle grid (100% Chrome Web Store compliant).
+ * Hexagonal Adapter: Renders a ~50% translucent, pointer-transparent SVG Visual Guide
+ * directly aligned over the active puzzle grid and reactively hides individual cell
+ * guides the moment the user fills that cell with the expected solution value.
  */
 export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
   private readonly rootDoc: Document;
   private readonly locator: DomGridLocator;
+  private readonly extractor: DomBoardExtractorAdapter;
   private resizeObserver: ResizeObserver | null = null;
+  private mutationObserver: MutationObserver | null = null;
+  private removeEventListenersFn: (() => void) | null = null;
 
-  public constructor(rootDoc: Document = document, locator = new DomGridLocator()) {
+  public constructor(
+    rootDoc: Document = document,
+    locator = new DomGridLocator(),
+    extractor = new DomBoardExtractorAdapter(rootDoc, locator),
+  ) {
     this.rootDoc = rootDoc;
     this.locator = locator;
+    this.extractor = extractor;
   }
 
   public async presentGuide(_board: PuzzleBoard, plan: SolutionPlan): Promise<void> {
@@ -55,6 +72,8 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
   }
 
   public async clearGuide(): Promise<void> {
+    this.teardownLiveTrackers();
+
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -72,12 +91,24 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
     }
   }
 
+  private teardownLiveTrackers(): void {
+    if (this.mutationObserver) {
+      this.mutationObserver.disconnect();
+      this.mutationObserver = null;
+    }
+    if (this.removeEventListenersFn) {
+      this.removeEventListenersFn();
+      this.removeEventListenersFn = null;
+    }
+  }
+
   private removeOverlayInDoc(doc: Document): void {
     doc.getElementById(OVERLAY_ID)?.remove();
   }
 
   private mountOverlaySvg(located: LocatedDomGrid, plan: SolutionPlan): void {
     const doc = located.container.ownerDocument;
+    this.teardownLiveTrackers();
     this.removeOverlayInDoc(doc);
 
     const win = doc.defaultView;
@@ -106,11 +137,86 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
       overflow: 'visible',
     });
 
+    const bindings: ReactiveCellBinding[] = [];
+
     for (const step of plan.steps) {
-      this.renderStep(doc, svg, located, containerRect, width, height, step);
+      this.renderStep(
+        doc,
+        svg,
+        located,
+        containerRect,
+        width,
+        height,
+        step,
+        bindings,
+      );
     }
 
     located.container.appendChild(svg);
+
+    // Sync initial completion state immediately and attach live DOM watchers
+    const syncVisibility = (): void => {
+      for (const binding of bindings) {
+        const done = binding.isCompleted();
+        const prev = binding.element.dataset['completed'] === 'true';
+        if (done !== prev) {
+          binding.element.dataset['completed'] = done ? 'true' : 'false';
+          binding.element.style.display = done ? 'none' : '';
+        } else if (binding.element.dataset['completed'] === undefined) {
+          binding.element.dataset['completed'] = done ? 'true' : 'false';
+          if (done) {
+            binding.element.style.display = 'none';
+          }
+        }
+      }
+    };
+
+    syncVisibility();
+    this.attachLiveTrackers(located.container, doc, svg, syncVisibility);
+  }
+
+  private attachLiveTrackers(
+    container: HTMLElement,
+    doc: Document,
+    svg: SVGSVGElement,
+    syncVisibility: () => void,
+  ): void {
+    const MutationObs =
+      doc.defaultView?.MutationObserver ??
+      (typeof MutationObserver !== 'undefined' ? MutationObserver : undefined);
+
+    if (MutationObs) {
+      this.mutationObserver = new MutationObs((mutations) => {
+        // Ignore mutations originating inside our own SVG overlay to avoid self-triggering
+        const hasGameDomChange = mutations.some((m) => !svg.contains(m.target));
+        if (hasGameDomChange) {
+          syncVisibility();
+        }
+      });
+      this.mutationObserver.observe(container, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+    }
+
+    const onUserInteraction = (): void => {
+      // Run both synchronously and on the next macrotask after framework state flushes
+      syncVisibility();
+      setTimeout(syncVisibility, 0);
+    };
+
+    const events = ['input', 'keyup', 'click', 'pointerup'] as const;
+    for (const ev of events) {
+      doc.addEventListener(ev, onUserInteraction, true);
+    }
+
+    this.removeEventListenersFn = () => {
+      for (const ev of events) {
+        doc.removeEventListener(ev, onUserInteraction, true);
+      }
+    };
   }
 
   private resolveCellCenter(
@@ -148,6 +254,7 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
     width: number,
     height: number,
     step: SolutionStep,
+    bindings: ReactiveCellBinding[],
   ): void {
     switch (step.type) {
       case 'PLACE_QUEEN': {
@@ -158,19 +265,20 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
           height,
           step.target,
         );
-        const radius = Math.max(12, size * 0.3);
+        const radius = Math.max(11, size * 0.28);
         const g = doc.createElementNS(SVG_NS, 'g');
         g.setAttribute('data-guide-step', 'queen');
         g.setAttribute('data-row', String(step.target.row));
         g.setAttribute('data-col', String(step.target.col));
+        g.setAttribute('opacity', GUIDE_STEP_OPACITY);
 
         const halo = doc.createElementNS(SVG_NS, 'circle');
         halo.setAttribute('cx', String(x));
         halo.setAttribute('cy', String(y));
         halo.setAttribute('r', String(radius));
-        halo.setAttribute('fill', 'rgba(16, 185, 129, 0.92)');
+        halo.setAttribute('fill', '#10b981');
         halo.setAttribute('stroke', '#ffffff');
-        halo.setAttribute('stroke-width', '2.5');
+        halo.setAttribute('stroke-width', '2');
 
         const label = doc.createElementNS(SVG_NS, 'text');
         label.setAttribute('x', String(x));
@@ -184,6 +292,14 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
 
         g.append(halo, label);
         svg.appendChild(g);
+
+        const cell = located.cells[step.target.row]?.[step.target.col];
+        if (cell) {
+          bindings.push({
+            element: g,
+            isCompleted: () => this.extractor.cellHasQueen(cell),
+          });
+        }
         return;
       }
 
@@ -195,7 +311,7 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
           height,
           step.target,
         );
-        const radius = Math.max(11, size * 0.28);
+        const radius = Math.max(10, size * 0.26);
         const isSun = step.symbol === 'SUN';
 
         const g = doc.createElementNS(SVG_NS, 'g');
@@ -203,15 +319,13 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
         g.setAttribute('data-symbol', step.symbol);
         g.setAttribute('data-row', String(step.target.row));
         g.setAttribute('data-col', String(step.target.col));
+        g.setAttribute('opacity', GUIDE_STEP_OPACITY);
 
         const badge = doc.createElementNS(SVG_NS, 'circle');
         badge.setAttribute('cx', String(x));
         badge.setAttribute('cy', String(y));
         badge.setAttribute('r', String(radius));
-        badge.setAttribute(
-          'fill',
-          isSun ? 'rgba(245, 158, 11, 0.94)' : 'rgba(79, 70, 229, 0.94)',
-        );
+        badge.setAttribute('fill', isSun ? '#f59e0b' : '#4f46e5');
         badge.setAttribute('stroke', '#ffffff');
         badge.setAttribute('stroke-width', '2');
 
@@ -227,6 +341,14 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
 
         g.append(badge, label);
         svg.appendChild(g);
+
+        const cell = located.cells[step.target.row]?.[step.target.col];
+        if (cell) {
+          bindings.push({
+            element: g,
+            isCompleted: () => this.extractor.detectTangoSymbol(cell) === step.symbol,
+          });
+        }
         return;
       }
 
@@ -238,13 +360,13 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
 
         const g = doc.createElementNS(SVG_NS, 'g');
         g.setAttribute('data-guide-step', 'zip-path');
+        g.setAttribute('opacity', GUIDE_STEP_OPACITY);
 
-        // High-contrast outer white casing + inner emerald vector trajectory
         const outerLine = doc.createElementNS(SVG_NS, 'polyline');
         outerLine.setAttribute('points', pointsAttr);
         outerLine.setAttribute('fill', 'none');
-        outerLine.setAttribute('stroke', 'rgba(255, 255, 255, 0.92)');
-        outerLine.setAttribute('stroke-width', '9');
+        outerLine.setAttribute('stroke', '#ffffff');
+        outerLine.setAttribute('stroke-width', '8');
         outerLine.setAttribute('stroke-linecap', 'round');
         outerLine.setAttribute('stroke-linejoin', 'round');
 
@@ -252,15 +374,20 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
         innerLine.setAttribute('points', pointsAttr);
         innerLine.setAttribute('fill', 'none');
         innerLine.setAttribute('stroke', '#10b981');
-        innerLine.setAttribute('stroke-width', '5');
+        innerLine.setAttribute('stroke-width', '4.5');
         innerLine.setAttribute('stroke-linecap', 'round');
         innerLine.setAttribute('stroke-linejoin', 'round');
 
         g.append(outerLine, innerLine);
 
-        // Numbered step bread-crumbs so user can follow direction unambiguously
         for (let i = 0; i < pts.length; i++) {
           const p = pts[i]!;
+          const coord = step.path[i]!;
+          const dotGroup = doc.createElementNS(SVG_NS, 'g');
+          dotGroup.setAttribute('data-guide-step', 'zip-node');
+          dotGroup.setAttribute('data-row', String(coord.row));
+          dotGroup.setAttribute('data-col', String(coord.col));
+
           const dot = doc.createElementNS(SVG_NS, 'circle');
           dot.setAttribute('cx', String(p.x));
           dot.setAttribute('cy', String(p.y));
@@ -279,7 +406,16 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
           num.setAttribute('font-weight', '700');
           num.textContent = String(i + 1);
 
-          g.append(dot, num);
+          dotGroup.append(dot, num);
+          g.appendChild(dotGroup);
+
+          const cell = located.cells[coord.row]?.[coord.col];
+          if (cell) {
+            bindings.push({
+              element: dotGroup,
+              isCompleted: () => this.extractor.isZipCellVisited(cell),
+            });
+          }
         }
 
         svg.appendChild(g);
@@ -299,17 +435,18 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
         g.setAttribute('data-digit', String(step.digit));
         g.setAttribute('data-row', String(step.target.row));
         g.setAttribute('data-col', String(step.target.col));
+        g.setAttribute('opacity', GUIDE_STEP_OPACITY);
 
-        const rectSize = Math.max(18, size * 0.52);
+        const rectSize = Math.max(16, size * 0.46);
         const bg = doc.createElementNS(SVG_NS, 'rect');
         bg.setAttribute('x', String(x - rectSize / 2));
         bg.setAttribute('y', String(y - rectSize / 2));
         bg.setAttribute('width', String(rectSize));
         bg.setAttribute('height', String(rectSize));
         bg.setAttribute('rx', '6');
-        bg.setAttribute('fill', 'rgba(14, 165, 233, 0.92)');
+        bg.setAttribute('fill', '#0284c7');
         bg.setAttribute('stroke', '#ffffff');
-        bg.setAttribute('stroke-width', '2');
+        bg.setAttribute('stroke-width', '1.75');
 
         const txt = doc.createElementNS(SVG_NS, 'text');
         txt.setAttribute('x', String(x));
@@ -317,12 +454,21 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
         txt.setAttribute('text-anchor', 'middle');
         txt.setAttribute('dominant-baseline', 'central');
         txt.setAttribute('fill', '#ffffff');
-        txt.setAttribute('font-size', String(Math.round(rectSize * 0.62)));
+        txt.setAttribute('font-size', String(Math.round(rectSize * 0.64)));
         txt.setAttribute('font-weight', '700');
         txt.textContent = String(step.digit);
 
         g.append(bg, txt);
         svg.appendChild(g);
+
+        const cell = located.cells[step.target.row]?.[step.target.col];
+        if (cell) {
+          bindings.push({
+            element: g,
+            isCompleted: () =>
+              this.extractor.detectSudokuDigit(cell, located.cols) === step.digit,
+          });
+        }
         return;
       }
     }

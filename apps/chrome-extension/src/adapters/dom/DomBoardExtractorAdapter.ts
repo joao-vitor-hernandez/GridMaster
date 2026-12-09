@@ -476,13 +476,7 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
           rowArr.push(null);
           continue;
         }
-        const raw = (cell.dataset['digit'] ?? cell.textContent ?? '').trim();
-        if (/^\d+$/.test(raw)) {
-          const digit = Number.parseInt(raw, 10);
-          rowArr.push(digit >= 1 && digit <= n ? digit : null);
-        } else {
-          rowArr.push(null);
-        }
+        rowArr.push(this.detectSudokuDigit(cell, n));
       }
       grid.push(rowArr);
     }
@@ -494,6 +488,117 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       boxCols,
       grid,
     };
+  }
+
+  /**
+   * Detects the committed digit (1..maxDigit) currently displayed in a Sudoku cell,
+   * ignoring pencil/candidate notes and row/column coordinate labels in aria-label.
+   */
+  public detectSudokuDigit(cell: HTMLElement, maxDigit = 9): number | null {
+    const rawData = cell.dataset['digit'] ?? cell.dataset['value'];
+    if (rawData !== undefined) {
+      const trimmedData = rawData.trim();
+      if (/^\d+$/.test(trimmedData)) {
+        const d = Number.parseInt(trimmedData, 10);
+        return d >= 1 && d <= maxDigit ? d : null;
+      }
+    }
+
+    const inputEl = cell.querySelector<HTMLInputElement>('input');
+    if (inputEl) {
+      const val = inputEl.value.trim();
+      if (/^\d+$/.test(val)) {
+        const d = Number.parseInt(val, 10);
+        return d >= 1 && d <= maxDigit ? d : null;
+      }
+    }
+
+    // Read visible text while excluding pencil/candidate note subtrees
+    const visibleText = this.extractNonNoteText(cell).trim();
+    if (/^\d+$/.test(visibleText)) {
+      const d = Number.parseInt(visibleText, 10);
+      if (d >= 1 && d <= maxDigit) {
+        return d;
+      }
+    }
+
+    // Inspect child SVG/icon labels or cell aria-label (stripping Row/Col coordinates first)
+    const ariaSources: string[] = [];
+    for (const child of Array.from(
+      cell.querySelectorAll<HTMLElement>('[aria-label], [data-test-icon]'),
+    )) {
+      if (this.isNoteElement(child)) continue;
+      const a = child.getAttribute('aria-label') ?? child.dataset['testIcon'] ?? '';
+      if (a) ariaSources.push(a);
+    }
+    const selfAria = cell.getAttribute('aria-label');
+    if (selfAria) ariaSources.push(selfAria);
+
+    for (const rawAria of ariaSources) {
+      const parsed = this.parseDigitFromAriaLabel(rawAria, maxDigit);
+      if (parsed !== null) return parsed;
+    }
+
+    return null;
+  }
+
+  public isZipCellVisited(cell: HTMLElement): boolean {
+    if (cell.dataset['visited'] === 'true' || cell.dataset['active'] === 'true') {
+      return true;
+    }
+    const cls = cell.className.toLowerCase();
+    if (
+      /\b[\w-]*(?:visited|filled|active|connected|in-path)\b/.test(cls)
+    ) {
+      return true;
+    }
+    return Boolean(
+      cell.querySelector(
+        '[data-visited="true"], .trail-cell-path, .trail-path, [class*="path-segment" i]',
+      ),
+    );
+  }
+
+  private extractNonNoteText(root: HTMLElement): string {
+    let acc = '';
+    for (const node of Array.from(root.childNodes)) {
+      if (node.nodeType === 3) {
+        // TEXT_NODE
+        acc += node.textContent ?? '';
+      } else if (node.nodeType === 1) {
+        const el = node as HTMLElement;
+        if (this.isNoteElement(el)) continue;
+        acc += this.extractNonNoteText(el);
+      }
+    }
+    return acc;
+  }
+
+  private isNoteElement(el: HTMLElement): boolean {
+    if (el.dataset['notes'] !== undefined) return true;
+    const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+    return (
+      cls.includes('note') ||
+      cls.includes('pencil') ||
+      cls.includes('candidate') ||
+      cls.includes('draft')
+    );
+  }
+
+  private parseDigitFromAriaLabel(rawAria: string, maxDigit: number): number | null {
+    const stripped = rawAria.replace(
+      /\b(?:row|linha|col|column|coluna|box|bloco|cell|célula|celula|subgrid|região|region)\s*[:#-]?\s*\d+/gi,
+      ' ',
+    );
+    if (/\b(?:notes?|notas?|pencil|rascunho|candidates?|empty|vazi[oa]|blank)\b/i.test(stripped)) {
+      return null;
+    }
+    const matches = stripped.match(/\b([1-9]\d?)\b/g);
+    if (matches && matches.length === 1) {
+      const d = Number.parseInt(matches[0]!, 10);
+      if (d >= 1 && d <= maxDigit) return d;
+    }
+    return null;
   }
 
   private isCellLocked(cell: HTMLElement): boolean {

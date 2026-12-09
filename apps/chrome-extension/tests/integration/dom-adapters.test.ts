@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DomAutoExecutorAdapter,
   DomBoardExtractorAdapter,
@@ -281,6 +281,7 @@ describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Aut
 
     const locator = new DomGridLocator();
     const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator, extractor);
     const executor = new DomAutoExecutorAdapter(doc, locator, extractor);
 
     const extracted = await extractor.extractActiveBoard();
@@ -295,5 +296,91 @@ describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Aut
       row.map((cell) => Number.parseInt(cell.textContent ?? '0', 10)),
     );
     expect({ kind: 'mini-sudoku', grid: finalDigits }).toEqual(expectedSolution);
+    await overlay.clearGuide();
+  });
+
+  it('should render Mini Sudoku guide at 50% opacity and hide ONLY the specific cell guide when filled with the correct digit', async () => {
+    const { board } = loadFixtureBoard<MiniSudokuBoard>(
+      'mini-sudoku/mini-sudoku-6x6-standard.json',
+    );
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div class="mini-sudoku-grid"></div></body></html>',
+      { url: 'https://www.linkedin.com/games/mini-sudoku/' },
+    );
+    const doc = dom.window.document;
+    const gridEl = doc.querySelector<HTMLElement>('.mini-sudoku-grid')!;
+
+    for (let r = 0; r < board.size; r++) {
+      for (let c = 0; c < board.size; c++) {
+        const cell = doc.createElement('div');
+        cell.className = 'mini-sudoku-cell';
+        cell.dataset['row'] = String(r);
+        cell.dataset['col'] = String(c);
+        cell.setAttribute('aria-label', `Linha ${r + 1}, Coluna ${c + 1}, vazio`);
+
+        const given = board.grid[r]![c];
+        if (given !== null && given !== undefined) {
+          cell.dataset['locked'] = 'true';
+          cell.textContent = String(given);
+        }
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    const plan = solveUseCase.solveBoard(extracted);
+    await overlay.presentGuide(extracted, plan);
+
+    // Cell (0, 1) is initially empty and its correct digit in mini-sudoku-6x6-standard is 2
+    const targetGuide = doc.querySelector<SVGGElement>(
+      '[data-guide-step="mini-sudoku"][data-row="0"][data-col="1"]',
+    )!;
+    const neighborGuide = doc.querySelector<SVGGElement>(
+      '[data-guide-step="mini-sudoku"][data-row="0"][data-col="3"]',
+    )!;
+
+    expect(targetGuide).not.toBeNull();
+    expect(targetGuide.getAttribute('opacity')).toBe('0.5');
+    expect(targetGuide.style.display).toBe('');
+    expect(neighborGuide.style.display).toBe('');
+
+    const located = locator.locate(doc)!;
+    const cell01 = located.cells[0]![1]!;
+    const cell03 = located.cells[0]![3]!;
+
+    // 1. User enters a WRONG digit (5 instead of 2) -> guide MUST stay visible
+    cell01.textContent = '5';
+    await vi.waitFor(() => {
+      expect(targetGuide.dataset['completed']).toBe('false');
+      expect(targetGuide.style.display).toBe('');
+    });
+
+    // 2. User enters the CORRECT digit (2) -> ONLY (0,1)'s guide disappears!
+    cell01.textContent = '2';
+    await vi.waitFor(() => {
+      expect(targetGuide.dataset['completed']).toBe('true');
+      expect(targetGuide.style.display).toBe('none');
+    });
+    expect(neighborGuide.style.display).toBe('');
+
+    // 3. User deletes/clears (0,1) -> (0,1)'s guide reappears!
+    cell01.textContent = '';
+    await vi.waitFor(() => {
+      expect(targetGuide.dataset['completed']).toBe('false');
+      expect(targetGuide.style.display).toBe('');
+    });
+
+    // 4. Also works if the game updates localized aria-label instead of textContent (e.g. "Linha 1, Coluna 4, 4")
+    cell03.setAttribute('aria-label', 'Linha 1, Coluna 4, 4');
+    await vi.waitFor(() => {
+      expect(neighborGuide.dataset['completed']).toBe('true');
+      expect(neighborGuide.style.display).toBe('none');
+    });
+
+    await overlay.clearGuide();
   });
 });
