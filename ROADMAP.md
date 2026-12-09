@@ -1,0 +1,110 @@
+# Roadmap do Projeto — GridMaster (Daily Logic Puzzle Assistant)
+
+Este documento é a **fonte única de verdade** para o progresso do projeto. Cada etapa possui entregáveis claros e um critério de pronto (*Definition of Done - DoD*) para mantermos o foco e zero dívida técnica.
+
+---
+
+## Visão Geral das Fases
+
+```mermaid
+flowchart LR
+    P0["Fase 0<br/>Arquitetura & Git"] --> P1["Fase 1<br/>Solvers & Fixtures"]
+    P1 --> P2["Fase 2<br/>Extensão Chrome MV3"]
+    P2 --> P3["Fase 3<br/>Android Core & Visão"]
+    P3 --> P4["Fase 4<br/>Android Overlay & .APK"]
+    P4 --> P5["Fase 5<br/>Jogos com IA (Opcional)"]
+    P5 --> P6["Fase 6<br/>Play Store & Web Store"]
+```
+
+---
+
+## Fase 0 — Fundação, Arquitetura e Governança (Atual)
+*Objetivo: Definir padrões limpos, blindar regras das lojas antes de codar e preparar o repositório para versionamento privado/proprietário no GitHub.*
+
+- [x] Inicializar repositório Git (`main`) sem licença aberta (*No License / All Rights Reserved*).
+- [x] Configurar `.gitignore` completo para Monorepo (Android/Gradle, Keystores, Node/Vite, Playwright, segredos).
+- [x] Definir Arquitetura Limpa & Hexagonal em `ARCHITECTURE.md`.
+- [x] Registrar ADRs iniciais (`ADR-001` Monorepo/Hexagonal e `ADR-002` Dual-Flavor Play Store vs `.apk` Dev).
+- [x] Estruturar `ROADMAP.md` e `README.md`.
+- **Critério de Pronto (DoD):** Repositório limpo, documentado e pronto para o primeiro commit no GitHub.
+
+---
+
+## Fase 1 — Núcleo Matemático (`Domain Layer`) & Fixtures Canônicas
+*Objetivo: Construir os "cérebros" 100% determinísticos (< 5 ms) e o verificador anti-erro antes de qualquer interface gráfica.*
+
+- [ ] Criar pasta `test-fixtures/puzzles/` com tabuleiros reais em JSON (casos fáceis, médios, difíceis e tabuleiros inválidos) para:
+  - [ ] **Queens** (regiões coloridas, restrição de linha/coluna e vizinhança diagonal/ortogonal).
+  - [ ] **Tango** (sóis/luas, limite de adjacência dupla, paridade e conectores `=` / `×`).
+  - [ ] **Zip** (grade com paredes entre células e sequência ordenada de checkpoints `1..K`).
+  - [ ] **Mini Sudoku** (grade `6x6` com sub-blocos `2x3`).
+- [ ] Implementar entidades imutáveis de Domínio e `SolutionVerifier` (dupla checagem obrigatória de erro zero).
+- [ ] Implementar `QueensSolver`, `TangoSolver`, `ZipSolver` e `MiniSudokuSolver` em TypeScript (`apps/chrome-extension/src/domain/`).
+- [ ] Implementar `HumanCadenceScheduler` na camada `application/` (cálculo de intervalos humanizados com *jitter*).
+- [ ] Escrever suíte de Testes Unitários (Vitest) cobrindo 100% dos Solvers e Verificadores.
+- **Critério de Pronto (DoD):** Todos os solvers resolvendo 100% das fixtures em `< 5 ms` com zero falsos positivos.
+
+---
+
+## Fase 2 — Extensão Chrome (Manifest V3)
+*Objetivo: Entregar a extensão funcional, rápida, segura e com UI refinada para uso diário e futura publicação na Chrome Web Store.*
+
+- [ ] Configurar projeto `apps/chrome-extension/` (TypeScript + Vite + Manifest V3 com permissões mínimas `activeTab` e `storage`).
+- [ ] Implementar `DomBoardExtractorAdapter` resiliente (extração geométrica/estrutural de *Queens*, *Tango*, *Zip* e *Mini Sudoku*, incluindo suporte a *iframes* da página).
+- [ ] Implementar `SvgOverlayPresenterAdapter` (modo **Guia Visual**: desenha coroas, sóis/luas e linha vetorial do *Zip* sobre o tabuleiro sem bloquear cliques).
+- [ ] Implementar `DomAutoExecutorAdapter` (modo **Auto-Solve** com cadência humanizada configurável e botão de abortar).
+- [ ] Construir Popup / Side Panel aplicando as **7 Leis de UX** e direção de arte *Anti-Slop* (detecção automática do jogo aberto, 1 CTA primário claro, tema claro/escuro).
+- [ ] Criar ícones reais nas dimensões exatas (`16x16`, `48x48`, `128x128`) e testes de integração/E2E (Playwright).
+- **Critério de Pronto (DoD):** Extensão instalável via `chrome://extensions` (*Load unpacked*), resolvendo os jogos ao vivo sem erros.
+
+---
+
+## Fase 3 — App Android Nativo: Projeto, Domínio Kotlin e Visão Computacional
+*Objetivo: Criar a base nativa Android e garantir que o celular consiga "enxergar" qualquer tabuleiro na tela com 100% de exatidão.*
+
+- [ ] Criar projeto `apps/android-app/` em **Kotlin + Jetpack Compose** configurando os *Product Flavors*:
+  - `personalDev` (gera `.apk` com suporte a Auto-Click + Overlay).
+  - `playStore` (gera `.aab` exclusivo com Overlay Visual, zero `AccessibilityService`).
+- [ ] Portar a camada `domain/` (`Solvers` + `SolutionVerifier`) para Kotlin puro e validar contra a mesma pasta `../../test-fixtures/puzzles/` via JUnit.
+- [ ] Implementar serviço de captura sob demanda com `MediaProjection` (`ForegroundService` leve).
+- [ ] Implementar `VisionBoardExtractorAdapter` (processamento de `Bitmap` local *on-device*):
+  - [ ] Detecção automática do retângulo do tabuleiro (Light Mode e Dark Mode).
+  - [ ] Extração de grade e agrupamento de cores para **Queens**.
+  - [ ] Reconhecimento de Sóis, Luas e conectores (`=`, `×`) para **Tango**.
+  - [ ] Detecção de paredes espessas e dígitos dos checkpoints para **Zip** e **Mini Sudoku**.
+- [ ] Criar testes de integração com screenshots reais de diferentes telas Android.
+- **Critério de Pronto (DoD):** Dado um print real do jogo no Android, o extrator reconstrói a matriz lógica exata e o `SolutionVerifier` aprova a solução 100% das vezes.
+
+---
+
+## Fase 4 — App Android Nativo: Botão Flutuante, Overlay e `.APK` de Teste
+*Objetivo: Gerar o `.apk` instalável para uso real no celular, tanto no modo Gabarito Visual quanto no modo Auto-Click.*
+
+- [ ] Construir telas de Onboarding e Permissões em Jetpack Compose (fluxo guiado passo a passo com barra de progresso — *Efeito Zeigarnik*).
+- [ ] Construir o **Botão Flutuante (*Floating Pill*)** via `WindowManager` (`>= 48x48dp`, encaixe magnético nas bordas, posicionado na *Thumb Zone*).
+- [ ] Implementar `FloatingOverlayPresenterAdapter` (desenha o gabarito transparente alinhado perfeitamente às coordenadas da tela capturada).
+- [ ] Implementar `AccessibilityGestureExecutorAdapter` **apenas** em `src/personalDev/` (toques sequenciais humanizados + gesto contínuo `Path` para resolver o *Zip* em um único arrasto fluido).
+- [ ] Compilar e assinar o pacote de teste `app-personalDev-release.apk` para instalação e validação prática no smartphone.
+- **Critério de Pronto (DoD):** `.apk` instalado no celular resolvendo os puzzles ao vivo sem erros e com resposta rápida.
+
+---
+
+## Fase 5 — Expansão Semântica com IA (*Crossclimb* & *Pinpoint*) *(Opcional / Pós-MVP)*
+*Objetivo: Cobrir também os jogos baseados em vocabulário e conhecimentos gerais.*
+
+- [ ] Definir `SemanticAiGatewayPort` com timeout estrito (5s), retry exponencial e schema JSON validado.
+- [ ] Implementar solver híbrido para **Crossclimb** (respostas candidatas via Gemini API + algoritmo de caminho em grafo de palavras mudando exatamente 1 letra por degrau).
+- [ ] Implementar assistente de pistas progressivas para **Pinpoint**.
+- **Critério de Pronto (DoD):** Sugestões validadas ortograficamente exibidas no Overlay da Extensão e do App Android.
+
+---
+
+## Fase 6 — Hardening, LGPD e Publicação (Google Play Store & Chrome Web Store)
+*Objetivo: Preparar os pacotes comerciais para aprovação de primeira nas revisões das lojas.*
+
+- [ ] Auditoria estática do `AndroidManifest.xml` do flavor `playStore` (confirmar ausência total de `BIND_ACCESSIBILITY_SERVICE` e permissões excessivas).
+- [ ] Auditoria do `manifest.json` da Extensão Chrome (justificativa enxuta de permissões para o painel da Chrome Web Store).
+- [ ] Redigir Política de Privacidade em conformidade com a **LGPD** e requisitos Google (destacando processamento visual 100% efêmero e *on-device*, sem coleta ou armazenamento externo de imagens da tela).
+- [ ] Preparar identidade visual final (ícones, *feature graphic*, screenshots promocionais sem uso indevido de marcas registradas de terceiros).
+- [ ] Gerar pacote final `.zip` para a Chrome Web Store e bundle assinado `app-playStore-release.aab` para o Google Play Console.
+- **Critério de Pronto (DoD):** Pacotes de produção homologados e submetidos às lojas oficiais.

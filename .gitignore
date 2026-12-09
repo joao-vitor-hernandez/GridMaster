@@ -1,0 +1,98 @@
+# =============================================================================
+# Monorepo .gitignore — Daily Logic Puzzle Assistant (Android + Chrome Ext)
+# Copyright: All Rights Reserved (No Open-Source License)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. Secrets, Credentials & Signing Keys (NEVER COMMIT)
+# -----------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+service-account*.json
+secrets.properties
+api-keys.json
+
+# -----------------------------------------------------------------------------
+# 2. Android / Kotlin / Gradle / Jetpack Compose
+# -----------------------------------------------------------------------------
+*.iml
+.gradle/
+**/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+lint-results*.html
+lint-results*.xml
+
+# Android Studio / IntelliJ IDEA
+.idea/
+!/**/.idea/codeStyles
+**/hs_err_pid*
+**/replay_pid*
+
+# -----------------------------------------------------------------------------
+# 3. Node.js / TypeScript / Chrome Extension / Playwright
+# -----------------------------------------------------------------------------
+node_modules/
+dist/
+out/
+.vite/
+.turbo/
+.parcel-cache/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tsbuildinfo
+
+# Chrome Extension artifacts & Web Store packages
+*.crx
+*.xpi
+release/*.zip
+artifacts/*.zip
+
+# Testing & Coverage (Vitest / JUnit / Playwright)
+coverage/
+*.lcov
+playwright-report/
+playwright/.cache/
+test-results/
+
+# -----------------------------------------------------------------------------
+# 4. Computer Vision / Local Debug Captures & Python Tooling (if used)
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+debug_screenshots/
+raw_captures/
+tmp/
+temp/
+
+# -----------------------------------------------------------------------------
+# 5. Editors & Operating System
+# -----------------------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
