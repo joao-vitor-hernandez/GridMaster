@@ -66,17 +66,67 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     }
 
     const n = located.rows;
+    const win = located.container.ownerDocument.defaultView;
+
+    // Evaluate multiple region-token strategies across all N*N cells and pick the one
+    // that cleanly partitions the board into exact N regions!
+    const strategies: Array<(cell: HTMLElement) => string | null> = [
+      (cell) => this.readQueensDataOrClassToken(cell),
+      (cell) => this.readQueensAriaColorToken(cell),
+      (cell) => this.readQueensComputedBgToken(cell, win),
+    ];
+
+    let chosenMatrix: string[][] | null = null;
+    for (const strat of strategies) {
+      const tokens: string[][] = [];
+      const unique = new Set<string>();
+      let allPresent = true;
+
+      for (let r = 0; r < n && allPresent; r++) {
+        const rowTokens: string[] = [];
+        for (let c = 0; c < n; c++) {
+          const tok = strat(located.cells[r]![c]!);
+          if (!tok) {
+            allPresent = false;
+            break;
+          }
+          rowTokens.push(tok);
+          unique.add(tok);
+        }
+        tokens.push(rowTokens);
+      }
+
+      if (allPresent && unique.size === n) {
+        chosenMatrix = tokens;
+        break;
+      }
+      if (allPresent && !chosenMatrix) {
+        chosenMatrix = tokens;
+      }
+    }
+
+    // Combined per-cell fallback if no single strategy was uniform
     const regionIdByToken = new Map<string, number>();
     const regions: number[][] = [];
     const fixedQueens: CellCoord[] = [];
     const blockedCells: CellCoord[] = [];
-    const win = located.container.ownerDocument.defaultView;
 
     for (let r = 0; r < n; r++) {
       const regionRow: number[] = [];
       for (let c = 0; c < n; c++) {
         const cell = located.cells[r]![c]!;
-        const token = this.extractQueensRegionToken(cell, win);
+        const token =
+          chosenMatrix?.[r]?.[c] ??
+          this.readQueensDataOrClassToken(cell) ??
+          this.readQueensAriaColorToken(cell) ??
+          this.readQueensComputedBgToken(cell, win);
+
+        if (!token) {
+          throw new InvalidBoardError(
+            'Não foi possível identificar a cor/região de uma célula do Queens.',
+          );
+        }
+
         let regId = regionIdByToken.get(token);
         if (regId === undefined) {
           regId = regionIdByToken.size;
@@ -84,8 +134,7 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
         }
         regionRow.push(regId);
 
-        const isLocked = this.isCellLocked(cell);
-        if (isLocked) {
+        if (this.isCellLocked(cell)) {
           if (this.cellHasQueen(cell)) {
             fixedQueens.push({ row: r, col: c });
           } else if (this.cellHasCrossMark(cell)) {
@@ -96,68 +145,96 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       regions.push(regionRow);
     }
 
-    const base: QueensBoard = {
+    return {
       kind: 'queens',
       size: n,
       regions,
       ...(fixedQueens.length > 0 ? { fixedQueens } : {}),
       ...(blockedCells.length > 0 ? { blockedCells } : {}),
     };
-    return base;
   }
 
-  private extractQueensRegionToken(cell: HTMLElement, win: Window | null): string {
+  private readQueensDataOrClassToken(cell: HTMLElement): string | null {
     if (cell.dataset['region'] !== undefined) {
       return `data:${cell.dataset['region']}`;
     }
-
-    // LinkedIn color classes e.g. cell-color-0 .. cell-color-10
-    for (const cls of Array.from(cell.classList)) {
-      if (/^cell-color-\d+$/i.test(cls) || /^region-\d+$/i.test(cls)) {
-        return `cls:${cls.toLowerCase()}`;
-      }
+    if (cell.dataset['color'] !== undefined) {
+      return `color:${cell.dataset['color']}`;
     }
 
-    // Aria-label color descriptor e.g. "Row 1, Column 2, Purple"
+    const elements = [cell, ...Array.from(cell.querySelectorAll<HTMLElement>('*'))];
+    for (const el of elements) {
+      for (const cls of Array.from(el.classList)) {
+        if (/^(?:cell-color|region|color-region|queens-color)-[\w-]+$/i.test(cls)) {
+          return `cls:${cls.toLowerCase()}`;
+        }
+      }
+    }
+    return null;
+  }
+
+  private readQueensAriaColorToken(cell: HTMLElement): string | null {
     const aria = cell.getAttribute('aria-label');
-    if (aria) {
-      const colorMatch = /color\s+([a-z0-9_-]+)/i.exec(aria);
-      if (colorMatch?.[1]) {
-        return `aria:${colorMatch[1].toLowerCase()}`;
+    if (!aria) return null;
+    // Matches EN ("Empty cell of color Lavender, row 1...") and PT ("Célula vazia da cor Lavanda, linha 1...")
+    const match = /(?:of\s+color|da\s+cor|\bcolor|\bcor)\s*[:#-]?\s*([^,.;()]+)/i.exec(aria);
+    if (match?.[1]) {
+      return `aria:${match[1].trim().toLowerCase()}`;
+    }
+    return null;
+  }
+
+  private readQueensComputedBgToken(cell: HTMLElement, win: Window | null): string | null {
+    const candidates = [cell, ...Array.from(cell.querySelectorAll<HTMLElement>('div, span'))];
+    for (const el of candidates) {
+      const inlineBg = el.style.backgroundColor;
+      if (inlineBg && inlineBg !== 'transparent' && inlineBg !== 'rgba(0, 0, 0, 0)') {
+        return `bg:${inlineBg.replace(/\s+/g, '').toLowerCase()}`;
+      }
+      if (win) {
+        const bg = win.getComputedStyle(el).backgroundColor;
+        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+          return `bg:${bg.replace(/\s+/g, '').toLowerCase()}`;
+        }
       }
     }
 
-    const inlineBg = cell.style.backgroundColor;
-    if (inlineBg) {
-      return `bg:${inlineBg.replace(/\s+/g, '').toLowerCase()}`;
+    // Check SVG rect fill inside cell if board uses SVG backgrounds
+    const svgRect = cell.querySelector('svg rect[fill], svg path[fill]');
+    const fill = svgRect?.getAttribute('fill');
+    if (fill && fill !== 'none' && fill !== 'transparent') {
+      return `fill:${fill.trim().toLowerCase()}`;
     }
 
-    if (win) {
-      const bg = win.getComputedStyle(cell).backgroundColor;
-      if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-        return `bg:${bg.replace(/\s+/g, '').toLowerCase()}`;
-      }
-    }
-
-    throw new InvalidBoardError('Não foi possível identificar a cor/região de uma célula do Queens.');
+    return null;
   }
 
   public cellHasQueen(cell: HTMLElement): boolean {
     if (cell.dataset['state']?.toUpperCase() === 'QUEEN') return true;
     const aria = (cell.getAttribute('aria-label') ?? '').toLowerCase();
-    if (aria.includes('queen') || aria.includes('rainha')) return true;
-    if (cell.querySelector('[data-queen], .queens-icon-queen, [aria-label*="queen" i]')) {
+    if (aria.includes('queen') || aria.includes('rainha') || aria.includes('coroa')) {
+      return true;
+    }
+    if (
+      cell.querySelector(
+        '[data-queen], .queens-icon-queen, [class*="queen-icon" i], [aria-label*="queen" i], [aria-label*="rainha" i], [data-test-icon*="queen" i]',
+      )
+    ) {
       return true;
     }
     return false;
   }
 
   private cellHasCrossMark(cell: HTMLElement): boolean {
-    if (cell.dataset['state']?.toUpperCase() === 'BLOCKED') return true;
-    if (cell.dataset['state']?.toUpperCase() === 'CROSS') return true;
+    const st = cell.dataset['state']?.toUpperCase();
+    if (st === 'BLOCKED' || st === 'CROSS') return true;
     const aria = (cell.getAttribute('aria-label') ?? '').toLowerCase();
-    if (aria.includes('cross') || aria.includes('marked x')) return true;
-    return Boolean(cell.querySelector('[data-cross], .queens-icon-cross'));
+    if (aria.includes('cross') || aria.includes('marked x') || /\bmarcada com x\b/.test(aria)) {
+      return true;
+    }
+    return Boolean(
+      cell.querySelector('[data-cross], .queens-icon-cross, [data-test-icon*="cross" i]'),
+    );
   }
 
   // ==========================================================================
@@ -172,7 +249,6 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     }
 
     const n = located.rows;
-    // Detect whether board distinguishes locked givens from user-placed symbols
     const anyExplicitLock = located.cells.some((row) =>
       row.some((cell) => this.isCellLocked(cell)),
     );
@@ -205,23 +281,39 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     if (ds === 'SUN') return 'SUN';
     if (ds === 'MOON') return 'MOON';
 
-    const aria = (cell.getAttribute('aria-label') ?? '').toLowerCase();
+    const aria = [
+      cell.getAttribute('aria-label') ?? '',
+      ...Array.from(cell.querySelectorAll('[aria-label], title')).map(
+        (el) => el.getAttribute('aria-label') ?? el.textContent ?? '',
+      ),
+    ]
+      .join(' ')
+      .toLowerCase();
+
     if (/\b(sun|sol)\b/.test(aria)) return 'SUN';
     if (/\b(moon|lua)\b/.test(aria)) return 'MOON';
 
     if (
       cell.querySelector(
-        '[data-symbol="SUN" i], .lotka-cell-content--sun, .tango-sun, svg[aria-label*="sun" i], svg[data-test-icon*="sun" i]',
+        '[data-symbol="SUN" i], .lotka-cell-content--sun, [class*="--sun" i], [class*="tango-sun" i], [class*="lotka-sun" i], svg[data-test-icon*="sun" i], img[alt*="sun" i], img[alt*="sol" i]',
       )
     ) {
       return 'SUN';
     }
     if (
       cell.querySelector(
-        '[data-symbol="MOON" i], .lotka-cell-content--moon, .tango-moon, svg[aria-label*="moon" i], svg[data-test-icon*="moon" i]',
+        '[data-symbol="MOON" i], .lotka-cell-content--moon, [class*="--moon" i], [class*="tango-moon" i], [class*="lotka-moon" i], svg[data-test-icon*="moon" i], img[alt*="moon" i], img[alt*="lua" i]',
       )
     ) {
       return 'MOON';
+    }
+
+    // Unlabeled SVG shape fallback: Sun uses a <circle> primary shape, Moon uses a crescent <path> without <circle>
+    const svg = cell.querySelector('svg');
+    if (svg) {
+      const hasCircle = Boolean(svg.querySelector('circle'));
+      const hasPath = Boolean(svg.querySelector('path'));
+      if (hasCircle && !hasPath) return 'SUN';
     }
 
     return null;
@@ -230,6 +322,7 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
   private extractTangoConnectors(located: LocatedDomGrid): TangoConnector[] {
     const n = located.rows;
     const seen = new Map<string, TangoConnector>();
+    const cellSet = new Set<Element>(located.cells.flat());
 
     const addConnector = (
       r1: number,
@@ -247,15 +340,19 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       const nc1 = forward ? c1 : c2;
       const nr2 = forward ? r2 : r1;
       const nc2 = forward ? c2 : c1;
-      const key = `${nr1},${nc1}-${nr2},${nc2}`;
-      seen.set(key, { r1: nr1, c1: nc1, r2: nr2, c2: nc2, type });
+      seen.set(`${nr1},${nc1}-${nr2},${nc2}`, {
+        r1: nr1,
+        c1: nc1,
+        r2: nr2,
+        c2: nc2,
+        type,
+      });
     };
 
-    // 1. Container-level explicit connector elements
-    const explicitConns = Array.from(
+    // 1. Explicit [data-connector] elements with r1/c1/r2/c2
+    for (const el of Array.from(
       located.container.querySelectorAll<HTMLElement>('[data-connector]'),
-    );
-    for (const el of explicitConns) {
+    )) {
       const type = this.parseConnectorType(el.dataset['connector'] ?? el.textContent ?? '');
       if (!type) continue;
       const r1 = Number.parseInt(el.dataset['r1'] ?? '', 10);
@@ -267,13 +364,13 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       }
     }
 
-    // 2. Cell-scoped edge connectors (e.g. LinkedIn Lotka .lotka-cell-edge--right / --bottom)
+    // 2. Cell-scoped directional edge connectors (.lotka-cell-edge--right / --bottom)
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
         const cell = located.cells[r]![c]!;
         const edgeEls = Array.from(
           cell.querySelectorAll<HTMLElement>(
-            '[data-edge], .lotka-cell-edge, .tango-edge, .tango-connector',
+            '[data-edge], .lotka-cell-edge, [class*="cell-edge" i], [class*="tango-edge" i], [class*="connector" i]',
           ),
         );
 
@@ -290,6 +387,81 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       }
     }
 
+    // 3. Geometric midpoint matching for sibling/overlay connector badges positioned between cells
+    const firstRect = located.cells[0]?.[0]?.getBoundingClientRect();
+    if (firstRect && firstRect.width > 1 && firstRect.height > 1) {
+      const searchRoot = located.container.parentElement ?? located.container;
+      const maxDist = Math.max(firstRect.width, firstRect.height) * 0.42;
+
+      // Precompute all adjacent cell pair midpoints
+      const midpoints: Array<{
+        r1: number;
+        c1: number;
+        r2: number;
+        c2: number;
+        mx: number;
+        my: number;
+      }> = [];
+
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          const ra = located.cells[r]![c]!.getBoundingClientRect();
+          const ax = ra.left + ra.width / 2;
+          const ay = ra.top + ra.height / 2;
+          if (c + 1 < n) {
+            const rb = located.cells[r]![c + 1]!.getBoundingClientRect();
+            midpoints.push({
+              r1: r,
+              c1: c,
+              r2: r,
+              c2: c + 1,
+              mx: (ax + rb.left + rb.width / 2) / 2,
+              my: (ay + rb.top + rb.height / 2) / 2,
+            });
+          }
+          if (r + 1 < n) {
+            const rb = located.cells[r + 1]![c]!.getBoundingClientRect();
+            midpoints.push({
+              r1: r,
+              c1: c,
+              r2: r + 1,
+              c2: c,
+              mx: (ax + rb.left + rb.width / 2) / 2,
+              my: (ay + rb.top + rb.height / 2) / 2,
+            });
+          }
+        }
+      }
+
+      const candidates = Array.from(searchRoot.querySelectorAll<HTMLElement>('*'));
+      for (const el of candidates) {
+        if (cellSet.has(el) || el.id === 'gridmaster-solution-overlay') continue;
+        // Skip wrapper nodes that contain puzzle cells
+        if (Array.from(cellSet).some((cell) => el.contains(cell))) continue;
+
+        const type = this.detectConnectorElementType(el);
+        if (!type) continue;
+
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2 || rect.width > firstRect.width * 0.9) continue;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+
+        let best: (typeof midpoints)[number] | null = null;
+        let bestDist = maxDist;
+        for (const mp of midpoints) {
+          const d = Math.hypot(cx - mp.mx, cy - mp.my);
+          if (d < bestDist) {
+            bestDist = d;
+            best = mp;
+          }
+        }
+        if (best) {
+          addConnector(best.r1, best.c1, best.r2, best.c2, type);
+        }
+      }
+    }
+
     return Array.from(seen.values());
   }
 
@@ -298,7 +470,7 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
   ): 'top' | 'right' | 'bottom' | 'left' | null {
     const d = (el.dataset['edge'] ?? '').toLowerCase();
     if (d === 'top' || d === 'right' || d === 'bottom' || d === 'left') return d;
-    const cls = el.className.toLowerCase();
+    const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
     if (cls.includes('right')) return 'right';
     if (cls.includes('bottom') || cls.includes('down')) return 'bottom';
     if (cls.includes('left')) return 'left';
@@ -309,9 +481,12 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
   private detectConnectorElementType(el: HTMLElement): TangoConnectorType | null {
     const raw = [
       el.dataset['type'] ?? '',
+      el.dataset['connector'] ?? '',
+      el.dataset['testid'] ?? '',
       el.getAttribute('aria-label') ?? '',
-      el.className,
-      el.textContent ?? '',
+      el.getAttribute('title') ?? '',
+      typeof el.className === 'string' ? el.className : '',
+      el.childElementCount === 0 ? (el.textContent ?? '').trim() : '',
     ].join(' ');
     return this.parseConnectorType(raw);
   }
@@ -319,20 +494,19 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
   private parseConnectorType(raw: string): TangoConnectorType | null {
     const lower = raw.toLowerCase();
     if (
-      lower.includes('equal') ||
-      lower.includes('same') ||
-      lower.includes('igual') ||
+      /\b(equal|equals|same|igual|iguais)\b/.test(lower) ||
+      lower.includes('--equal') ||
       raw.includes('=')
     ) {
       return 'EQUAL';
     }
     if (
-      lower.includes('opposite') ||
-      lower.includes('cross') ||
-      lower.includes('different') ||
-      lower.includes('oposto') ||
-      /\bx\b/i.test(raw) ||
-      raw.includes('×')
+      /\b(opposite|cross|different|diferente|diferentes|oposto|opostos)\b/.test(lower) ||
+      lower.includes('--cross') ||
+      lower.includes('--opposite') ||
+      /\bx\b/i.test(raw.trim()) ||
+      raw.includes('×') ||
+      raw.includes('✕')
     ) {
       return 'OPPOSITE';
     }
@@ -367,7 +541,6 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       });
     };
 
-    // Container-level explicit wall tags if present
     for (const wallEl of Array.from(
       located.container.querySelectorAll<HTMLElement>('[data-wall]'),
     )) {
@@ -380,49 +553,65 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       }
     }
 
+    // Compute baseline inner border thickness across cells to detect relative thick wall borders (>= 2.5px)
+    let baselineBorder = 1;
+    if (win) {
+      const samples: number[] = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const st = win.getComputedStyle(located.cells[r]![c]!);
+          if (r > 0) samples.push(Number.parseFloat(st.borderTopWidth) || 0);
+          if (c > 0) samples.push(Number.parseFloat(st.borderLeftWidth) || 0);
+        }
+      }
+      if (samples.length > 0) {
+        samples.sort((a, b) => a - b);
+        baselineBorder = samples[Math.floor(samples.length * 0.25)] ?? 1;
+      }
+    }
+    const wallBorderThreshold = Math.max(2.5, baselineBorder + 1.5);
+
+    const seenCpNumbers = new Set<number>();
+
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const cell = located.cells[r]![c]!;
 
-        // Checkpoint extraction
-        const cpStr =
-          cell.dataset['checkpoint'] ??
-          cell.querySelector<HTMLElement>('.trail-cell-number, .zip-checkpoint, [data-number]')
-            ?.textContent ??
-          cell.textContent ??
-          '';
-        const trimmed = cpStr.trim();
-        if (/^\d+$/.test(trimmed)) {
-          const num = Number.parseInt(trimmed, 10);
-          if (num >= 1) {
-            checkpoints.push({ number: num, row: r, col: c });
-          }
+        // Checkpoint extraction (dataset, number child, visible text, or aria-label)
+        const cpNum = this.extractZipCheckpointNumber(cell, rows * cols);
+        if (cpNum !== null && !seenCpNumbers.has(cpNum)) {
+          seenCpNumbers.add(cpNum);
+          checkpoints.push({ number: cpNum, row: r, col: c });
         }
 
-        // Wall extraction from data-walls="right,bottom" or CSS classes or thick computed borders
         const wallsAttr = (cell.dataset['walls'] ?? '').toLowerCase();
-        const cls = cell.className.toLowerCase();
+        const cls = (typeof cell.className === 'string' ? cell.className : '').toLowerCase();
+        const aria = (cell.getAttribute('aria-label') ?? '').toLowerCase();
 
         const hasTop =
           wallsAttr.includes('top') ||
           cls.includes('wall-top') ||
           cls.includes('wall--top') ||
-          Boolean(cell.querySelector('.trail-cell-wall--top, .trail-cell-wall--up'));
+          /\b(?:wall|parede)[^,.]*(?:top|up|cima|superior)\b/.test(aria) ||
+          Boolean(cell.querySelector('.trail-cell-wall--top, .trail-cell-wall--up, [class*="wall-top" i], [class*="wall--top" i]'));
         const hasRight =
           wallsAttr.includes('right') ||
           cls.includes('wall-right') ||
           cls.includes('wall--right') ||
-          Boolean(cell.querySelector('.trail-cell-wall--right'));
+          /\b(?:wall|parede)[^,.]*(?:right|direita)\b/.test(aria) ||
+          Boolean(cell.querySelector('.trail-cell-wall--right, [class*="wall-right" i], [class*="wall--right" i]'));
         const hasBottom =
           wallsAttr.includes('bottom') ||
           cls.includes('wall-bottom') ||
           cls.includes('wall--bottom') ||
-          Boolean(cell.querySelector('.trail-cell-wall--bottom, .trail-cell-wall--down'));
+          /\b(?:wall|parede)[^,.]*(?:bottom|down|baixo|inferior)\b/.test(aria) ||
+          Boolean(cell.querySelector('.trail-cell-wall--bottom, .trail-cell-wall--down, [class*="wall-bottom" i], [class*="wall--bottom" i]'));
         const hasLeft =
           wallsAttr.includes('left') ||
           cls.includes('wall-left') ||
           cls.includes('wall--left') ||
-          Boolean(cell.querySelector('.trail-cell-wall--left'));
+          /\b(?:wall|parede)[^,.]*(?:left|esquerda)\b/.test(aria) ||
+          Boolean(cell.querySelector('.trail-cell-wall--left, [class*="wall-left" i], [class*="wall--left" i]'));
 
         if (hasTop && r > 0) addWall(r - 1, c, r, c);
         if (hasRight && c + 1 < cols) addWall(r, c, r, c + 1);
@@ -431,10 +620,18 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
 
         if (win) {
           const st = win.getComputedStyle(cell);
-          if (r > 0 && Number.parseFloat(st.borderTopWidth) >= 3.5) addWall(r - 1, c, r, c);
-          if (c + 1 < cols && Number.parseFloat(st.borderRightWidth) >= 3.5) addWall(r, c, r, c + 1);
-          if (r + 1 < rows && Number.parseFloat(st.borderBottomWidth) >= 3.5) addWall(r, c, r + 1, c);
-          if (c > 0 && Number.parseFloat(st.borderLeftWidth) >= 3.5) addWall(r, c - 1, r, c);
+          if (r > 0 && Number.parseFloat(st.borderTopWidth) >= wallBorderThreshold) {
+            addWall(r - 1, c, r, c);
+          }
+          if (c + 1 < cols && Number.parseFloat(st.borderRightWidth) >= wallBorderThreshold) {
+            addWall(r, c, r, c + 1);
+          }
+          if (r + 1 < rows && Number.parseFloat(st.borderBottomWidth) >= wallBorderThreshold) {
+            addWall(r, c, r + 1, c);
+          }
+          if (c > 0 && Number.parseFloat(st.borderLeftWidth) >= wallBorderThreshold) {
+            addWall(r, c - 1, r, c);
+          }
         }
       }
     }
@@ -448,6 +645,35 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       checkpoints,
       walls: Array.from(wallMap.values()),
     };
+  }
+
+  private extractZipCheckpointNumber(cell: HTMLElement, maxPossible: number): number | null {
+    const rawAttr = cell.dataset['checkpoint'] ?? cell.dataset['number'];
+    if (rawAttr && /^\d+$/.test(rawAttr.trim())) {
+      const n = Number.parseInt(rawAttr.trim(), 10);
+      return n >= 1 && n <= maxPossible ? n : null;
+    }
+
+    const numChild = cell.querySelector<HTMLElement>(
+      '.trail-cell-number, .zip-checkpoint, [data-number], [class*="checkpoint" i], [class*="number" i]',
+    );
+    if (numChild?.textContent && /^\d+$/.test(numChild.textContent.trim())) {
+      const n = Number.parseInt(numChild.textContent.trim(), 10);
+      return n >= 1 && n <= maxPossible ? n : null;
+    }
+
+    const txt = (cell.textContent ?? '').trim();
+    if (/^\d+$/.test(txt)) {
+      const n = Number.parseInt(txt, 10);
+      return n >= 1 && n <= maxPossible ? n : null;
+    }
+
+    const aria = cell.getAttribute('aria-label');
+    if (aria) {
+      return this.parseDigitFromAriaLabel(aria, maxPossible);
+    }
+
+    return null;
   }
 
   // ==========================================================================
@@ -513,7 +739,6 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       }
     }
 
-    // Read visible text while excluding pencil/candidate note subtrees
     const visibleText = this.extractNonNoteText(cell).trim();
     if (/^\d+$/.test(visibleText)) {
       const d = Number.parseInt(visibleText, 10);
@@ -522,7 +747,6 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       }
     }
 
-    // Inspect child SVG/icon labels or cell aria-label (stripping Row/Col coordinates first)
     const ariaSources: string[] = [];
     for (const child of Array.from(
       cell.querySelectorAll<HTMLElement>('[aria-label], [data-test-icon]'),
@@ -546,10 +770,8 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     if (cell.dataset['visited'] === 'true' || cell.dataset['active'] === 'true') {
       return true;
     }
-    const cls = cell.className.toLowerCase();
-    if (
-      /\b[\w-]*(?:visited|filled|active|connected|in-path)\b/.test(cls)
-    ) {
+    const cls = (typeof cell.className === 'string' ? cell.className : '').toLowerCase();
+    if (/\b[\w-]*(?:visited|filled|active|connected|in-path)\b/.test(cls)) {
       return true;
     }
     return Boolean(
@@ -563,7 +785,6 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     let acc = '';
     for (const node of Array.from(root.childNodes)) {
       if (node.nodeType === 3) {
-        // TEXT_NODE
         acc += node.textContent ?? '';
       } else if (node.nodeType === 1) {
         const el = node as HTMLElement;
@@ -590,10 +811,14 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       /\b(?:row|linha|col|column|coluna|box|bloco|cell|célula|celula|subgrid|região|region)\s*[:#-]?\s*\d+/gi,
       ' ',
     );
-    if (/\b(?:notes?|notas?|pencil|rascunho|candidates?|empty|vazi[oa]|blank)\b/i.test(stripped)) {
+    if (
+      /\b(?:notes?|notas?|pencil|rascunho|candidates?|empty|vazi[oa]|blank)\b/i.test(
+        stripped,
+      )
+    ) {
       return null;
     }
-    const matches = stripped.match(/\b([1-9]\d?)\b/g);
+    const matches = stripped.match(/\b([1-9]\d*)\b/g);
     if (matches && matches.length === 1) {
       const d = Number.parseInt(matches[0]!, 10);
       if (d >= 1 && d <= maxDigit) return d;
@@ -604,12 +829,15 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
   private isCellLocked(cell: HTMLElement): boolean {
     if (cell.dataset['locked'] === 'true' || cell.dataset['fixed'] === 'true') return true;
     if (cell.getAttribute('aria-readonly') === 'true') return true;
-    const cls = cell.className.toLowerCase();
+    if (cell.getAttribute('aria-disabled') === 'true') return true;
+    if ((cell as HTMLButtonElement).disabled === true) return true;
+    const cls = (typeof cell.className === 'string' ? cell.className : '').toLowerCase();
     return (
       cls.includes('locked') ||
       cls.includes('given') ||
       cls.includes('prefilled') ||
-      cls.includes('fixed')
+      cls.includes('fixed') ||
+      cls.includes('immutable')
     );
   }
 }

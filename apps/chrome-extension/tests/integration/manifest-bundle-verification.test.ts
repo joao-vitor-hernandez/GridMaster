@@ -33,8 +33,11 @@ describe('Manifest V3 Unpacked Dist Bundle Audit', () => {
     };
 
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.permissions).toEqual(['storage']);
-    expect(manifest.host_permissions).toBeUndefined();
+    expect(manifest.permissions).toEqual(['storage', 'scripting']);
+    expect(manifest.host_permissions).toEqual([
+      'https://www.linkedin.com/*',
+      'https://*.linkedin.com/*',
+    ]);
 
     // Every referenced icon must exist and match exact pixel dimensions
     for (const sizeStr of ['16', '48', '128']) {

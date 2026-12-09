@@ -52,7 +52,8 @@ Portuguese (Brazil) / English
 | Permission | Type | Justification |
 |------------|------|---------------|
 | `storage` | permissions | Saves the user's chosen display mode, cadence preference, and local solved puzzle counter on their device. |
-| `https://www.linkedin.com/games/*`, `https://*.linkedin.com/games/*` | content_scripts matches | Reads the active puzzle grid layout on daily game pages and renders the visual SVG solution overlay directly over the board when requested by the user. |
+| `scripting` | permissions | Injects and probes the puzzle grid detector across single-page navigation and embedded game frames when the user opens the GridMaster popup. |
+| `https://www.linkedin.com/*`, `https://*.linkedin.com/*` | host_permissions | Allows GridMaster to detect active daily logic puzzle boards across SPA navigation and game iframes on LinkedIn and render the visual SVG guide over the board. |
 
 ## Privacy & Data Use
 

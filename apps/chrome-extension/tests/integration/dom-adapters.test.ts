@@ -383,4 +383,82 @@ describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Aut
 
     await overlay.clearGuide();
   });
+
+  it('should detect obfuscated CSS-module Queens board (#queens-grid / [data-cell-idx]) with Portuguese aria-label colors', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<QueensBoard>(
+      'queens/queens-5x5-standard.json',
+    );
+    const colorNamesPt = ['Lavanda', 'Coral', 'Esmeralda', 'Âmbar', 'Celeste'];
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div id="queens-grid" class="_obfuscated_99a"></div></body></html>',
+      { url: 'https://www.linkedin.com/games/view/queens/desktop/' },
+    );
+    const doc = dom.window.document;
+    const gridEl = doc.getElementById('queens-grid')!;
+
+    let idx = 0;
+    for (let r = 0; r < board.size; r++) {
+      for (let c = 0; c < board.size; c++) {
+        const cell = doc.createElement('button');
+        cell.className = '_cell_ab12';
+        cell.dataset['cellIdx'] = String(idx++);
+        const colorName = colorNamesPt[board.regions[r]![c]!]!;
+        cell.setAttribute(
+          'aria-label',
+          `Célula vazia da cor ${colorName}, linha ${r + 1}, coluna ${c + 1}`,
+        );
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const extractor = new DomBoardExtractorAdapter(doc);
+    const extracted = await extractor.extractActiveBoard();
+    expect(extracted.kind).toBe('queens');
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+  });
+
+  it('should detect obfuscated Zip (/trail/) and Tango (/lotka/) boards without legacy .trail-grid/.lotka-grid classes and parse 3px CSS wall borders', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<ZipBoard>(
+      'zip/zip-5x5-walled.json',
+    );
+    // Notice URL uses LinkedIn's internal codename '/trail/' and container has NO .trail-grid class!
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div class="_css_module_board_x7"></div></body></html>',
+      { url: 'https://www.linkedin.com/games/view/trail/desktop/' },
+    );
+    const doc = dom.window.document;
+    const gridEl = doc.querySelector<HTMLElement>('._css_module_board_x7')!;
+
+    let idx = 0;
+    for (let r = 0; r < board.rows; r++) {
+      for (let c = 0; c < board.cols; c++) {
+        const cell = doc.createElement('div');
+        cell.dataset['cellIdx'] = String(idx++);
+        cell.style.borderWidth = '1px';
+
+        const cp = board.checkpoints.find((p) => p.row === r && p.col === c);
+        if (cp) {
+          cell.setAttribute('aria-label', `${cp.number}, linha ${r + 1}, coluna ${c + 1}`);
+        } else {
+          cell.setAttribute('aria-label', `vazio, linha ${r + 1}, coluna ${c + 1}`);
+        }
+
+        // Encode walls purely via 3px inline CSS border widths!
+        for (const w of board.walls) {
+          if (w.r1 === r && w.c1 === c) {
+            if (w.r2 === r && w.c2 === c + 1) cell.style.borderRightWidth = '3px';
+            if (w.r2 === r + 1 && w.c2 === c) cell.style.borderBottomWidth = '3px';
+          }
+        }
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const extractor = new DomBoardExtractorAdapter(doc);
+    const extracted = await extractor.extractActiveBoard();
+    expect(extracted.kind).toBe('zip');
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+  });
 });

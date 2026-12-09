@@ -3,6 +3,7 @@ import type { PuzzleType } from '../../domain/types.js';
 import {
   type ContentScriptRequest,
   DEFAULT_PREFERENCES,
+  type DetectedPuzzleSummary,
   type ExecutionMode,
   type ExtensionPreferences,
   type ExtensionStats,
@@ -32,6 +33,7 @@ const cadenceSelect = document.getElementById('cadence-select') as HTMLSelectEle
 const cadenceGroup = document.getElementById('cadence-group') as HTMLElement;
 
 let activeTabId: number | undefined;
+let targetFrameId: number | undefined;
 let currentPrefs: ExtensionPreferences = DEFAULT_PREFERENCES;
 
 function updatePrimaryCtaLabel(): void {
@@ -77,9 +79,67 @@ async function queryActiveTabId(): Promise<number | undefined> {
   return tab?.id;
 }
 
-async function sendToActiveTab<T>(msg: ContentScriptRequest): Promise<T | null> {
+/**
+ * Injects content-script idempotently into all frames of the active LinkedIn tab
+ * (handling SPA transitions and freshly-reloaded extensions without requiring F5)
+ * and probes every frame directly to discover the exact frameId hosting the puzzle grid.
+ */
+async function ensureInjectedAndProbeFrames(
+  tabId: number,
+): Promise<{ detected: DetectedPuzzleSummary | null; frameId?: number; reachable: boolean }> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['content/content-script.js'],
+    });
+
+    const probeResults = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        const fn = (
+          window as unknown as {
+            __gridMasterInspectFrame?: () => DetectedPuzzleSummary | null;
+          }
+        ).__gridMasterInspectFrame;
+        return typeof fn === 'function' ? fn() : null;
+      },
+    });
+
+    for (const entry of probeResults) {
+      if (entry.result) {
+        return {
+          detected: entry.result,
+          frameId: entry.frameId,
+          reachable: true,
+        };
+      }
+    }
+
+    return { detected: null, reachable: true };
+  } catch {
+    // Fallback to standard runtime messaging if scripting was denied on non-matching host
+    try {
+      const res = (await chrome.tabs.sendMessage(tabId, {
+        type: 'INSPECT_ACTIVE_PUZZLE',
+      } satisfies ContentScriptRequest)) as InspectPuzzleResponse | undefined;
+      if (res?.ok && res.detected) {
+        return { detected: res.detected, reachable: true };
+      }
+      return { detected: null, reachable: Boolean(res) };
+    } catch {
+      return { detected: null, reachable: false };
+    }
+  }
+}
+
+async function sendToTargetFrame<T>(msg: ContentScriptRequest): Promise<T | null> {
   if (activeTabId === undefined) return null;
   try {
+    if (targetFrameId !== undefined) {
+      return (await chrome.tabs.sendMessage(activeTabId, msg, {
+        frameId: targetFrameId,
+      })) as T;
+    }
     return (await chrome.tabs.sendMessage(activeTabId, msg)) as T;
   } catch {
     return null;
@@ -88,21 +148,36 @@ async function sendToActiveTab<T>(msg: ContentScriptRequest): Promise<T | null> 
 
 async function inspectCurrentTab(): Promise<void> {
   activeTabId = await queryActiveTabId();
-  const res = await sendToActiveTab<InspectPuzzleResponse>({
-    type: 'INSPECT_ACTIVE_PUZZLE',
-  });
+  targetFrameId = undefined;
 
-  if (res?.ok && res.detected) {
-    const { puzzleType, rows, cols } = res.detected;
+  if (activeTabId === undefined) {
+    statusDot.dataset['state'] = 'idle';
+    detectedGameEl.textContent = 'Nenhum puzzle ativo';
+    detectedMetaEl.textContent = 'Nenhuma aba ativa localizada.';
+    solveBtn.disabled = true;
+    return;
+  }
+
+  const { detected, frameId, reachable } = await ensureInjectedAndProbeFrames(activeTabId);
+
+  if (detected) {
+    targetFrameId = frameId;
+    const { puzzleType, rows, cols } = detected;
     statusDot.dataset['state'] = 'ready';
     detectedGameEl.textContent = `${PUZZLE_LABELS[puzzleType]} detectado`;
     detectedMetaEl.textContent = `Grade ${rows}×${cols} pronta para verificação determinística.`;
     solveBtn.disabled = false;
+  } else if (reachable) {
+    statusDot.dataset['state'] = 'idle';
+    detectedGameEl.textContent = 'Aguardando tabuleiro';
+    detectedMetaEl.textContent =
+      'Clique em "Começar" dentro do jogo (Queens, Tango, Zip ou Mini Sudoku) para exibir a grade.';
+    solveBtn.disabled = true;
   } else {
     statusDot.dataset['state'] = 'idle';
-    detectedGameEl.textContent = 'Nenhum puzzle ativo';
+    detectedGameEl.textContent = 'Abra um jogo no LinkedIn';
     detectedMetaEl.textContent =
-      'Abra uma partida de Queens, Tango, Zip ou Mini Sudoku no LinkedIn e clique no jogo.';
+      'Navegue até linkedin.com/games (Queens, Tango, Zip ou Mini Sudoku) para ativar.';
     solveBtn.disabled = true;
   }
 }
@@ -111,7 +186,7 @@ solveBtn.addEventListener('click', async () => {
   solveBtn.disabled = true;
   telemetryBanner.hidden = true;
 
-  const response = await sendToActiveTab<RunSolverResponse>({
+  const response = await sendToTargetFrame<RunSolverResponse>({
     type: 'RUN_SOLVER',
     mode: currentPrefs.mode,
     cadenceProfile: currentPrefs.cadenceProfile,
@@ -122,7 +197,7 @@ solveBtn.addEventListener('click', async () => {
   if (!response) {
     statusDot.dataset['state'] = 'error';
     showTelemetry(
-      'Não foi possível conectar à aba. Recarregue a página do jogo e tente novamente.',
+      'Não foi possível conectar ao quadro do jogo. Reabra o popup do GridMaster.',
       'error',
     );
     return;
@@ -158,7 +233,7 @@ solveBtn.addEventListener('click', async () => {
 });
 
 clearBtn.addEventListener('click', async () => {
-  await sendToActiveTab({ type: 'CLEAR_OR_ABORT' });
+  await sendToTargetFrame({ type: 'CLEAR_OR_ABORT' });
   const swMsg: ServiceWorkerMessage = {
     type: 'CLEAR_BADGE',
     ...(activeTabId !== undefined ? { tabId: activeTabId } : {}),

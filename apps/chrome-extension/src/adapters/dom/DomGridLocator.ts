@@ -15,20 +15,47 @@ interface CandidateSelectorSpec {
   readonly cellSelectors: ReadonlyArray<string>;
 }
 
+const UNIVERSAL_CELL_SELECTORS: ReadonlyArray<string> = [
+  '[data-cell]',
+  '[data-cell-idx]',
+  '[data-row][data-col]',
+  '.queens-cell-with-border',
+  '.queens-cell',
+  '[class*="queens-cell" i]',
+  '.lotka-cell',
+  '[class*="lotka-cell" i]',
+  '.tango-cell',
+  '[class*="tango-cell" i]',
+  '.trail-cell',
+  '[class*="trail-cell" i]',
+  '.zip-cell',
+  '[class*="zip-cell" i]',
+  '.mini-sudoku-cell',
+  '.sudoku-cell',
+  '[class*="sudoku-cell" i]',
+  '[role="gridcell"]',
+];
+
 const PUZZLE_SPECS: ReadonlyArray<CandidateSelectorSpec> = [
   {
     puzzleType: 'queens',
     containerSelectors: [
       '[data-puzzle="queens"]',
+      '#queens-grid',
       '.queens-grid',
       '.queens-board',
-      '[data-testid*="queens-grid" i]',
+      '[id*="queens-grid" i]',
+      '[id*="queens-board" i]',
+      '[class*="queens-grid" i]',
+      '[class*="queens-board" i]',
+      '[data-testid*="queens" i]',
       '[aria-label*="queens" i]',
     ],
     cellSelectors: [
       '[data-cell]',
       '.queens-cell-with-border',
       '.queens-cell',
+      '[class*="queens-cell" i]',
       '[data-cell-idx]',
       '[role="gridcell"]',
     ],
@@ -37,16 +64,26 @@ const PUZZLE_SPECS: ReadonlyArray<CandidateSelectorSpec> = [
     puzzleType: 'tango',
     containerSelectors: [
       '[data-puzzle="tango"]',
+      '#lotka-grid',
       '.lotka-grid',
       '.lotka-board',
+      '#tango-grid',
       '.tango-grid',
-      '[data-testid*="lotka-grid" i]',
-      '[data-testid*="tango-grid" i]',
+      '[id*="lotka-grid" i]',
+      '[id*="lotka-board" i]',
+      '[class*="lotka-grid" i]',
+      '[class*="lotka-board" i]',
+      '[class*="tango-grid" i]',
+      '[data-testid*="lotka" i]',
+      '[data-testid*="tango" i]',
+      '[aria-label*="tango" i]',
     ],
     cellSelectors: [
       '[data-cell]',
       '.lotka-cell',
+      '[class*="lotka-cell" i]',
       '.tango-cell',
+      '[class*="tango-cell" i]',
       '[data-cell-idx]',
       '[role="gridcell"]',
     ],
@@ -55,16 +92,26 @@ const PUZZLE_SPECS: ReadonlyArray<CandidateSelectorSpec> = [
     puzzleType: 'zip',
     containerSelectors: [
       '[data-puzzle="zip"]',
+      '#trail-grid',
       '.trail-grid',
       '.trail-board',
+      '#zip-grid',
       '.zip-grid',
-      '[data-testid*="trail-grid" i]',
-      '[data-testid*="zip-grid" i]',
+      '[id*="trail-grid" i]',
+      '[id*="trail-board" i]',
+      '[class*="trail-grid" i]',
+      '[class*="trail-board" i]',
+      '[class*="zip-grid" i]',
+      '[data-testid*="trail" i]',
+      '[data-testid*="zip" i]',
+      '[aria-label*="zip" i]',
     ],
     cellSelectors: [
       '[data-cell]',
       '.trail-cell',
+      '[class*="trail-cell" i]',
       '.zip-cell',
+      '[class*="zip-cell" i]',
       '[data-cell-idx]',
       '[role="gridcell"]',
     ],
@@ -73,15 +120,21 @@ const PUZZLE_SPECS: ReadonlyArray<CandidateSelectorSpec> = [
     puzzleType: 'mini-sudoku',
     containerSelectors: [
       '[data-puzzle="mini-sudoku"]',
+      '#sudoku-grid',
+      '#mini-sudoku-grid',
       '.mini-sudoku-grid',
       '.sudoku-grid',
       '.sudoku-board',
-      '[data-testid*="sudoku-grid" i]',
+      '[id*="sudoku-grid" i]',
+      '[class*="sudoku-grid" i]',
+      '[class*="sudoku-board" i]',
+      '[data-testid*="sudoku" i]',
     ],
     cellSelectors: [
       '[data-cell]',
       '.mini-sudoku-cell',
       '.sudoku-cell',
+      '[class*="sudoku-cell" i]',
       '[data-cell-idx]',
       '[role="gridcell"]',
     ],
@@ -89,54 +142,122 @@ const PUZZLE_SPECS: ReadonlyArray<CandidateSelectorSpec> = [
 ];
 
 /**
- * Locates the active puzzle DOM container and organizes its cell elements into
- * a validated [row][col] matrix without relying on fragile hashed CSS classes.
+ * Queries elements across both light DOM and open Shadow DOM roots.
+ */
+export function querySelectorAllDeep<T extends Element = HTMLElement>(
+  root: Document | ShadowRoot | Element,
+  selector: string,
+): T[] {
+  const results: T[] = [];
+  const seen = new Set<Element>();
+
+  const visit = (node: Document | ShadowRoot | Element): void => {
+    let matched: NodeListOf<T>;
+    try {
+      matched = node.querySelectorAll<T>(selector);
+    } catch {
+      return;
+    }
+    for (const el of Array.from(matched)) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        results.push(el);
+      }
+    }
+
+    const allElements = node.querySelectorAll('*');
+    for (const el of Array.from(allElements)) {
+      if (el.shadowRoot) {
+        visit(el.shadowRoot);
+      }
+    }
+  };
+
+  visit(root);
+  return results;
+}
+
+/**
+ * Locates the active puzzle DOM container across light DOM, Shadow DOM, and
+ * same-origin iframes using a 4-tier strategy:
+ *   1. Explicit game container IDs/classes/testids
+ *   2. Direct `[data-cell-idx]` / `[role="gridcell"]` clustering via Lowest Common Ancestor
+ *   3. Generic `[role="grid"]` / CSS Grid containers
+ *   4. Pure geometric N×N equal-sized cell matrix discovery (immune to CSS obfuscation)
  */
 export class DomGridLocator {
-  public locate(rootDoc: Document = document): LocatedDomGrid | null {
-    // 1. Check current document directly
-    const direct = this.locateInDocument(rootDoc);
+  public locate(rootDoc: Document = document, topUrlFallback = ''): LocatedDomGrid | null {
+    const direct = this.locateInDocument(rootDoc, topUrlFallback);
     if (direct) return direct;
 
-    // 2. Check accessible same-origin child iframes (common on LinkedIn game wrapper pages)
-    const iframes = Array.from(rootDoc.querySelectorAll('iframe'));
+    const iframes = querySelectorAllDeep<HTMLIFrameElement>(rootDoc, 'iframe');
+    const parentHref = rootDoc.location?.href ?? topUrlFallback;
     for (const frame of iframes) {
       try {
         const childDoc = frame.contentDocument;
         if (childDoc) {
-          const found = this.locateInDocument(childDoc);
+          const found = this.locateInDocument(childDoc, parentHref);
           if (found) return found;
         }
       } catch {
-        // Cross-origin iframe; handled by that frame's own content-script instance
+        // Cross-origin iframe; handled by that frame's own injected content-script
       }
     }
 
     return null;
   }
 
-  private locateInDocument(doc: Document): LocatedDomGrid | null {
-    const urlHint = this.detectTypeFromUrl(doc.location?.href ?? '');
+  private locateInDocument(doc: Document, parentUrlHint = ''): LocatedDomGrid | null {
+    const contextHint = this.detectTypeFromContext(doc, parentUrlHint);
 
-    // Prioritize URL-hinted game spec first if present
-    const orderedSpecs = urlHint
+    // Tier 1: Specific game container selectors (prioritizing URL/context hint)
+    const orderedSpecs = contextHint
       ? [
-          ...PUZZLE_SPECS.filter((s) => s.puzzleType === urlHint),
-          ...PUZZLE_SPECS.filter((s) => s.puzzleType !== urlHint),
+          ...PUZZLE_SPECS.filter((s) => s.puzzleType === contextHint),
+          ...PUZZLE_SPECS.filter((s) => s.puzzleType !== contextHint),
         ]
       : PUZZLE_SPECS;
 
     for (const spec of orderedSpecs) {
       for (const cSel of spec.containerSelectors) {
-        const container = doc.querySelector<HTMLElement>(cSel);
-        if (!container) continue;
+        const containers = querySelectorAllDeep<HTMLElement>(doc, cSel);
+        for (const container of containers) {
+          const rawCells = this.queryCells(container, spec.cellSelectors);
+          if (rawCells.length >= 4) {
+            const organized = this.organizeCellsMatrix(container, rawCells);
+            if (organized) {
+              return {
+                puzzleType: spec.puzzleType,
+                container,
+                rows: organized.rows,
+                cols: organized.cols,
+                cells: organized.cells,
+              };
+            }
+          }
+        }
+      }
+    }
 
-        const rawCells = this.queryCells(container, spec.cellSelectors);
-        if (rawCells.length >= 4) {
-          const organized = this.organizeCellsMatrix(container, rawCells);
-          if (organized) {
+    // Tier 2: Direct cell attribute discovery (`[data-cell-idx]`, `[data-row][data-col]`, `[role="gridcell"]`)
+    for (const cellSel of UNIVERSAL_CELL_SELECTORS) {
+      const allMatchingCells = querySelectorAllDeep<HTMLElement>(doc, cellSel);
+      if (allMatchingCells.length >= 16) {
+        const grouped = this.groupCellsByBoardContainer(allMatchingCells);
+        for (const [container, cells] of grouped) {
+          const organized = this.organizeCellsMatrix(container, cells);
+          if (!organized) continue;
+          const puzzleType = this.classifyPuzzleType(
+            doc,
+            container,
+            organized.rows,
+            organized.cols,
+            organized.cells,
+            contextHint,
+          );
+          if (puzzleType) {
             return {
-              puzzleType: spec.puzzleType,
+              puzzleType,
               container,
               rows: organized.rows,
               cols: organized.cols,
@@ -147,26 +268,130 @@ export class DomGridLocator {
       }
     }
 
-    // Fallback when URL clearly identifies the game and a generic [role="grid"] exists
-    if (urlHint) {
-      const genericContainer = doc.querySelector<HTMLElement>('[role="grid"], [data-grid]');
-      if (genericContainer) {
-        const rawCells = this.queryCells(genericContainer, [
-          '[data-cell]',
-          '[data-cell-idx]',
-          '[role="gridcell"]',
-        ]);
-        if (rawCells.length >= 4) {
-          const organized = this.organizeCellsMatrix(genericContainer, rawCells);
-          if (organized) {
-            return {
-              puzzleType: urlHint,
-              container: genericContainer,
-              rows: organized.rows,
-              cols: organized.cols,
-              cells: organized.cells,
-            };
+    // Tier 3: Generic [role="grid"] / CSS display:grid with direct square children
+    const geometric = this.locateByCssGridOrGeometry(doc, contextHint);
+    if (geometric) return geometric;
+
+    return null;
+  }
+
+  private groupCellsByBoardContainer(
+    cells: HTMLElement[],
+  ): Array<[HTMLElement, HTMLElement[]]> {
+    // Group cells sharing a parent or grandparent (handles row-wrapped grids & flat CSS grids)
+    const byParent = new Map<HTMLElement, HTMLElement[]>();
+    for (const cell of cells) {
+      const p = cell.parentElement;
+      if (!p) continue;
+      const list = byParent.get(p) ?? [];
+      list.push(cell);
+      byParent.set(p, list);
+    }
+
+    // If cells are flat inside one grid container (e.g. 36 cells in 1 parent)
+    const groups: Array<[HTMLElement, HTMLElement[]]> = [];
+    for (const [parent, list] of byParent.entries()) {
+      if (list.length >= 16) {
+        groups.push([parent, list]);
+      }
+    }
+    if (groups.length > 0) {
+      return groups.sort((a, b) => b[1].length - a[1].length);
+    }
+
+    // Otherwise cells are wrapped in row divs -> group by grandparent!
+    const byGrandParent = new Map<HTMLElement, HTMLElement[]>();
+    for (const cell of cells) {
+      const gp = cell.parentElement?.parentElement;
+      if (!gp) continue;
+      const list = byGrandParent.get(gp) ?? [];
+      list.push(cell);
+      byGrandParent.set(gp, list);
+    }
+    for (const [gp, list] of byGrandParent.entries()) {
+      if (list.length >= 16) {
+        groups.push([gp, list]);
+      }
+    }
+    return groups.sort((a, b) => b[1].length - a[1].length);
+  }
+
+  private locateByCssGridOrGeometry(
+    doc: Document,
+    contextHint: PuzzleType | null,
+  ): LocatedDomGrid | null {
+    const win = doc.defaultView;
+    if (!win) return null;
+
+    const candidates = querySelectorAllDeep<HTMLElement>(
+      doc,
+      '[role="grid"], [data-grid], div, section',
+    );
+
+    for (const container of candidates) {
+      const rect = container.getBoundingClientRect();
+      // Must be a visible board-sized box (at least 160x160px, roughly square aspect ratio)
+      if (rect.width < 160 || rect.height < 160) continue;
+      const aspect = rect.width / rect.height;
+      if (aspect < 0.72 || aspect > 1.38) continue;
+
+      // Check direct children or 2-level row->cell children with uniform square bounding boxes
+      const directChildren = Array.from(container.children).filter(
+        (el): el is HTMLElement => el instanceof win.HTMLElement || (el as HTMLElement).tagName !== undefined,
+      );
+
+      const cellSetsToTry: HTMLElement[][] = [directChildren];
+      if (directChildren.length >= 4 && directChildren.length <= 14) {
+        const grandChildren = directChildren.flatMap((rowEl) =>
+          Array.from(rowEl.children) as HTMLElement[],
+        );
+        cellSetsToTry.push(grandChildren);
+      }
+
+      for (const candidateSet of cellSetsToTry) {
+        // Keep only visible square-ish leaf-like cell elements
+        const squareCells = candidateSet.filter((el) => {
+          if (el.id === 'gridmaster-solution-overlay' || el.tagName.toLowerCase() === 'svg') {
+            return false;
           }
+          const r = el.getBoundingClientRect();
+          if (r.width < 20 || r.height < 20) return false;
+          const cellAspect = r.width / r.height;
+          return cellAspect >= 0.75 && cellAspect <= 1.33;
+        });
+
+        if (squareCells.length < 16 || squareCells.length > 144) continue;
+
+        // Verify all cells in squareCells have nearly identical width & height
+        const refRect = squareCells[0]!.getBoundingClientRect();
+        const uniform = squareCells.every((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            Math.abs(r.width - refRect.width) <= 6 &&
+            Math.abs(r.height - refRect.height) <= 6
+          );
+        });
+        if (!uniform) continue;
+
+        const organized = this.organizeCellsMatrix(container, squareCells);
+        if (!organized) continue;
+
+        const puzzleType = this.classifyPuzzleType(
+          doc,
+          container,
+          organized.rows,
+          organized.cols,
+          organized.cells,
+          contextHint,
+        );
+        if (puzzleType) {
+          return {
+            puzzleType,
+            container,
+            rows: organized.rows,
+            cols: organized.cols,
+            cells: organized.cells,
+          };
         }
       }
     }
@@ -174,13 +399,148 @@ export class DomGridLocator {
     return null;
   }
 
-  private detectTypeFromUrl(href: string): PuzzleType | null {
-    const lower = href.toLowerCase();
-    if (lower.includes('/queens')) return 'queens';
-    if (lower.includes('/tango')) return 'tango';
-    if (lower.includes('/zip')) return 'zip';
-    if (lower.includes('/mini-sudoku') || lower.includes('/sudoku')) return 'mini-sudoku';
+  private detectTypeFromContext(doc: Document, parentUrlHint = ''): PuzzleType | null {
+    const sources = [
+      doc.location?.href ?? '',
+      parentUrlHint,
+      doc.referrer ?? '',
+      doc.title ?? '',
+    ].join(' ');
+    return this.detectTypeFromText(sources);
+  }
+
+  private detectTypeFromText(text: string): PuzzleType | null {
+    const lower = text.toLowerCase();
+    // Note: LinkedIn's internal game codenames are 'lotka' (Tango) and 'trail' (Zip)
+    if (/\b(queens|rainhas)\b/.test(lower) || lower.includes('/queens')) return 'queens';
+    if (/\b(tango|lotka)\b/.test(lower) || lower.includes('/tango') || lower.includes('/lotka')) {
+      return 'tango';
+    }
+    if (/\b(zip|trail)\b/.test(lower) || lower.includes('/zip') || lower.includes('/trail')) {
+      return 'zip';
+    }
+    if (lower.includes('mini-sudoku') || lower.includes('sudoku')) return 'mini-sudoku';
     return null;
+  }
+
+  private classifyPuzzleType(
+    doc: Document,
+    container: HTMLElement,
+    rows: number,
+    cols: number,
+    cells: HTMLElement[][],
+    contextHint: PuzzleType | null,
+  ): PuzzleType | null {
+    // 1. Check container & ancestor attributes/classes/IDs
+    let cur: HTMLElement | null = container;
+    for (let depth = 0; depth < 5 && cur; depth++) {
+      const sig = [
+        cur.id,
+        typeof cur.className === 'string' ? cur.className : '',
+        cur.dataset['puzzle'] ?? '',
+        cur.dataset['testid'] ?? '',
+        cur.getAttribute('aria-label') ?? '',
+      ].join(' ');
+      const byAttr = this.detectTypeFromText(sig);
+      if (byAttr) return byAttr;
+      cur = cur.parentElement;
+    }
+
+    // 2. Trust URL/title context hint if dimensions are valid for that game
+    if (contextHint) {
+      if (contextHint === 'tango' && (rows !== cols || rows % 2 !== 0)) {
+        // Invalid dimensions for Tango; keep inspecting DOM fingerprint
+      } else if (
+        (contextHint === 'queens' || contextHint === 'mini-sudoku') &&
+        rows !== cols
+      ) {
+        // Must be square
+      } else {
+        return contextHint;
+      }
+    }
+
+    // 3. DOM Content Fingerprinting (works even in about:blank iframes without URL hints)
+    const flatCells = cells.flat();
+    const win = doc.defaultView;
+
+    // Queens fingerprint: 4+ distinct non-neutral cell background colors or cell-color-* classes
+    if (rows === cols) {
+      const bgColors = new Set<string>();
+      let hasColorClass = false;
+      for (const cell of flatCells) {
+        if (Array.from(cell.classList).some((c) => /cell-color-\d+|region-\d+/i.test(c))) {
+          hasColorClass = true;
+          break;
+        }
+        if (win) {
+          const bg = this.readEffectiveBackgroundColor(cell, win);
+          if (bg) bgColors.add(bg);
+        }
+      }
+      if (hasColorClass || bgColors.size >= Math.min(4, rows)) {
+        return 'queens';
+      }
+    }
+
+    // Tango fingerprint: even square grid with Sun/Moon aria/SVG or '=' / '×' connectors
+    if (rows === cols && rows % 2 === 0) {
+      const containerHtml = container.innerHTML.toLowerCase();
+      if (
+        containerHtml.includes('lotka') ||
+        /\b(sun|moon|sol|lua)\b/.test(containerHtml) ||
+        container.querySelector('[data-connector], [class*="edge" i], [class*="connector" i]')
+      ) {
+        return 'tango';
+      }
+    }
+
+    // Distinguish Zip vs Mini Sudoku by numeric cell labels
+    const numbersFound: number[] = [];
+    for (const cell of flatCells) {
+      const t = (cell.textContent ?? '').trim();
+      if (/^\d+$/.test(t)) {
+        numbersFound.push(Number.parseInt(t, 10));
+      }
+    }
+
+    if (numbersFound.length >= 2) {
+      const uniqueNums = new Set(numbersFound);
+      // In Zip, checkpoints 1..K are strictly unique (1 appears once, 2 appears once...)
+      if (
+        uniqueNums.size === numbersFound.length &&
+        uniqueNums.has(1) &&
+        uniqueNums.has(2)
+      ) {
+        return 'zip';
+      }
+      if (rows === 6 && cols === 6 && numbersFound.every((n) => n >= 1 && n <= 6)) {
+        return 'mini-sudoku';
+      }
+    }
+
+    return null;
+  }
+
+  private readEffectiveBackgroundColor(el: HTMLElement, win: Window): string | null {
+    const check = (target: HTMLElement): string | null => {
+      const bg = win.getComputedStyle(target).backgroundColor;
+      if (
+        bg &&
+        bg !== 'transparent' &&
+        bg !== 'rgba(0, 0, 0, 0)' &&
+        bg !== 'rgb(255, 255, 255)' &&
+        bg !== 'rgb(0, 0, 0)'
+      ) {
+        return bg;
+      }
+      return null;
+    };
+
+    const direct = check(el);
+    if (direct) return direct;
+    const firstChild = el.firstElementChild as HTMLElement | null;
+    return firstChild ? check(firstChild) : null;
   }
 
   private queryCells(
@@ -193,6 +553,15 @@ export class DomGridLocator {
         return list;
       }
     }
+    // Fallback: direct interactive/div children if count is a valid grid size >= 16
+    const direct = Array.from(container.children).filter(
+      (el): el is HTMLElement =>
+        el.id !== 'gridmaster-solution-overlay' && el.tagName.toLowerCase() !== 'svg',
+    );
+    const sqrt = Math.round(Math.sqrt(direct.length));
+    if (direct.length >= 16 && sqrt * sqrt === direct.length) {
+      return direct;
+    }
     return [];
   }
 
@@ -201,7 +570,11 @@ export class DomGridLocator {
     rawCells: HTMLElement[],
   ): { rows: number; cols: number; cells: HTMLElement[][] } | null {
     // Strategy 1: Explicit data-row and data-col attributes
-    if (rawCells.every((el) => el.dataset['row'] !== undefined && el.dataset['col'] !== undefined)) {
+    if (
+      rawCells.every(
+        (el) => el.dataset['row'] !== undefined && el.dataset['col'] !== undefined,
+      )
+    ) {
       let maxR = -1;
       let maxC = -1;
       const byKey = new Map<string, HTMLElement>();
@@ -230,34 +603,64 @@ export class DomGridLocator {
       return { rows, cols, cells: matrix };
     }
 
-    // Strategy 2: Determine dimensions from container data/CSS or square root
+    // Strategy 2: Live Bounding-Box Row/Col Clustering (handles non-square & arbitrary DOM order)
+    const firstRect = rawCells[0]?.getBoundingClientRect();
+    if (firstRect && firstRect.width > 1 && firstRect.height > 1) {
+      const tolY = Math.max(4, firstRect.height * 0.3);
+      const tolX = Math.max(4, firstRect.width * 0.3);
+      const rowCenters: number[] = [];
+      const colCenters: number[] = [];
+
+      for (const el of rawCells) {
+        const r = el.getBoundingClientRect();
+        const cy = r.top + r.height / 2;
+        const cx = r.left + r.width / 2;
+        if (!rowCenters.some((y) => Math.abs(y - cy) <= tolY)) rowCenters.push(cy);
+        if (!colCenters.some((x) => Math.abs(x - cx) <= tolX)) colCenters.push(cx);
+      }
+
+      rowCenters.sort((a, b) => a - b);
+      colCenters.sort((a, b) => a - b);
+
+      const rows = rowCenters.length;
+      const cols = colCenters.length;
+      if (rows >= 2 && cols >= 2 && rows * cols === rawCells.length) {
+        const matrix: Array<Array<HTMLElement | undefined>> = Array.from(
+          { length: rows },
+          () => Array<HTMLElement | undefined>(cols).fill(undefined),
+        );
+        let collision = false;
+        for (const el of rawCells) {
+          const r = el.getBoundingClientRect();
+          const cy = r.top + r.height / 2;
+          const cx = r.left + r.width / 2;
+          const ri = rowCenters.findIndex((y) => Math.abs(y - cy) <= tolY);
+          const ci = colCenters.findIndex((x) => Math.abs(x - cx) <= tolX);
+          if (ri === -1 || ci === -1 || matrix[ri]![ci] !== undefined) {
+            collision = true;
+            break;
+          }
+          matrix[ri]![ci] = el;
+        }
+        if (!collision) {
+          return { rows, cols, cells: matrix as HTMLElement[][] };
+        }
+      }
+    }
+
+    // Strategy 3: Headless / Zero-Rect DOM Index Ordering (data-cell-idx or DOM sequence)
     const inferredDims = this.inferDimensions(container, rawCells);
     if (!inferredDims) return null;
     const { rows, cols } = inferredDims;
     if (rows * cols !== rawCells.length) return null;
 
-    // Sort by data-cell-idx if present on every cell
-    let ordered = [...rawCells];
+    const ordered = [...rawCells];
     if (ordered.every((el) => el.dataset['cellIdx'] !== undefined)) {
       ordered.sort(
         (a, b) =>
           Number.parseInt(a.dataset['cellIdx']!, 10) -
           Number.parseInt(b.dataset['cellIdx']!, 10),
       );
-    } else {
-      // Check if live layout rects are available (non-zero width/height)
-      const firstRect = ordered[0]?.getBoundingClientRect();
-      if (firstRect && firstRect.width > 1 && firstRect.height > 1) {
-        const tolerance = Math.max(4, firstRect.height * 0.25);
-        ordered.sort((a, b) => {
-          const ra = a.getBoundingClientRect();
-          const rb = b.getBoundingClientRect();
-          if (Math.abs(ra.top - rb.top) > tolerance) {
-            return ra.top - rb.top;
-          }
-          return ra.left - rb.left;
-        });
-      }
     }
 
     const matrix: HTMLElement[][] = [];
@@ -277,7 +680,6 @@ export class DomGridLocator {
       return { rows: attrRows, cols: attrCols };
     }
 
-    // Check inline/computed CSS variables (--rows / --cols) or grid-template-columns
     const win = container.ownerDocument.defaultView;
     if (win) {
       const style = win.getComputedStyle(container);

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GridMaster — Daily Logic Puzzle Assistant",
   "short_name": "GridMaster",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Instant mathematical guide and solver for daily grid logic puzzles (Queens, Tango, Zip, and Mini Sudoku) with zero-error verification.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -18,7 +18,11 @@
       "128": "icons/icon-128.png"
     }
   },
-  "permissions": ["storage"],
+  "permissions": ["storage", "scripting"],
+  "host_permissions": [
+    "https://www.linkedin.com/*",
+    "https://*.linkedin.com/*"
+  ],
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
@@ -26,12 +30,13 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.linkedin.com/games/*",
-        "https://*.linkedin.com/games/*"
+        "https://www.linkedin.com/*",
+        "https://*.linkedin.com/*"
       ],
       "js": ["content/content-script.js"],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": true,
+      "match_about_blank": true
     }
   ]
 }
