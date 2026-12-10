@@ -75,21 +75,21 @@ flowchart LR
 
 ---
 
-## Fase 3 — App Android Nativo: Projeto, Domínio Kotlin e Visão Computacional (Próxima)
+## Fase 3 — App Android Nativo: Projeto, Domínio Kotlin e Visão Computacional (Concluída)
 *Objetivo: Criar a base nativa Android e garantir que o celular consiga "enxergar" qualquer tabuleiro dos 6 jogos na tela com 100% de exatidão.*
 
-- [ ] Criar projeto `apps/android-app/` em **Kotlin + Jetpack Compose** configurando os *Product Flavors*:
+- [x] Criar projeto `apps/android-app/` em **Kotlin + Jetpack Compose** configurando os *Product Flavors*:
   - `personalDev` (gera `.apk` com suporte a Auto-Click + Overlay).
   - `playStore` (gera `.aab` exclusivo com Overlay Visual, zero `AccessibilityService`).
-- [ ] Portar a camada `domain/` (todos os 6 `Solvers` + `SolutionVerifier`) para Kotlin puro e validar contra a mesma pasta `../../test-fixtures/puzzles/` via JUnit.
-- [ ] Implementar serviço de captura sob demanda com `MediaProjection` (`ForegroundService` leve).
-- [ ] Implementar `VisionBoardExtractorAdapter` (processamento de `Bitmap` local *on-device*) cobrindo **Queens**, **Tango**, **Zip**, **Mini Sudoku**, **Sumbreak** e **Patches**.
-- [ ] Criar testes de integração com screenshots reais de diferentes telas Android.
+- [x] Portar a camada `domain/` (todos os 6 `Solvers` + `SolutionVerifier`) para Kotlin puro e validar contra a mesma pasta `../../test-fixtures/puzzles/` via JUnit.
+- [x] Implementar serviço de captura sob demanda com `MediaProjection` (`ForegroundService` leve).
+- [x] Implementar `VisionBoardExtractorAdapter` (processamento de `Bitmap` local *on-device*) cobrindo **Queens**, **Tango**, **Zip**, **Mini Sudoku**, **Sumbreak** e **Patches**.
+- [x] Criar testes de integração com screenshots reais de diferentes telas Android.
 - **Critério de Pronto (DoD):** Dado um print real do jogo no Android, o extrator reconstrói a matriz lógica exata e o `SolutionVerifier` aprova a solução 100% das vezes.
 
 ---
 
-## Fase 4 — App Android Nativo: Botão Flutuante, Overlay e `.APK` de Teste
+## Fase 4 — App Android Nativo: Botão Flutuante, Overlay e `.APK` de Teste (Próxima)
 *Objetivo: Gerar o `.apk` instalável para uso real no celular, tanto no modo Gabarito Visual quanto no modo Auto-Click.*
 
 - [ ] Construir telas de Onboarding e Permissões em Jetpack Compose (fluxo guiado passo a passo com barra de progresso — *Efeito Zeigarnik*).

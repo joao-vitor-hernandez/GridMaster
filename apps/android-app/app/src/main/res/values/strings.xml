@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GridMaster</string>
+    <string name="accessibility_service_description">Executa toques e arrastos humanizados nos puzzles resolvidos localmente (exclusivo da versão de desenvolvimento pessoal).</string>
+</resources>
