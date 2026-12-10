@@ -1,19 +1,24 @@
 import {
   MiniSudokuSolver,
+  PatchesSolver,
   QueensSolver,
   SolutionVerifier,
+  SumbreakSolver,
   TangoSolver,
   ZipSolver,
 } from '../../domain/index.js';
 import type {
   MiniSudokuBoard,
   MiniSudokuSolution,
+  PatchesBoard,
+  PatchesSolution,
   PuzzleBoard,
   PuzzleSolution,
   QueensBoard,
   QueensSolution,
   SolutionPlan,
   SolutionStep,
+  SumbreakSolution,
   TangoBoard,
   TangoSolution,
   ZipSolution,
@@ -21,14 +26,17 @@ import type {
 import type { BoardExtractorPort } from '../ports/Ports.js';
 
 /**
- * Primary Application Use Case: Orchestrates deterministic solving, mandatory
- * mathematical double-verification, and minimal delta action generation.
+ * Primary Application Use Case: Orchestrates deterministic solving across all 6
+ * logic puzzle engines, mandatory mathematical double-verification, and minimal
+ * delta action generation.
  */
 export class SolvePuzzleUseCase {
   private readonly queensSolver: QueensSolver;
   private readonly tangoSolver: TangoSolver;
   private readonly zipSolver: ZipSolver;
   private readonly miniSudokuSolver: MiniSudokuSolver;
+  private readonly sumbreakSolver: SumbreakSolver;
+  private readonly patchesSolver: PatchesSolver;
   private readonly verifier: SolutionVerifier;
 
   public constructor(deps?: {
@@ -36,12 +44,16 @@ export class SolvePuzzleUseCase {
     tangoSolver?: TangoSolver;
     zipSolver?: ZipSolver;
     miniSudokuSolver?: MiniSudokuSolver;
+    sumbreakSolver?: SumbreakSolver;
+    patchesSolver?: PatchesSolver;
     verifier?: SolutionVerifier;
   }) {
     this.queensSolver = deps?.queensSolver ?? new QueensSolver();
     this.tangoSolver = deps?.tangoSolver ?? new TangoSolver();
     this.zipSolver = deps?.zipSolver ?? new ZipSolver();
     this.miniSudokuSolver = deps?.miniSudokuSolver ?? new MiniSudokuSolver();
+    this.sumbreakSolver = deps?.sumbreakSolver ?? new SumbreakSolver();
+    this.patchesSolver = deps?.patchesSolver ?? new PatchesSolver();
     this.verifier = deps?.verifier ?? new SolutionVerifier();
   }
 
@@ -61,6 +73,12 @@ export class SolvePuzzleUseCase {
         break;
       case 'mini-sudoku':
         solution = this.miniSudokuSolver.solve(board);
+        break;
+      case 'sumbreak':
+        solution = this.sumbreakSolver.solve(board);
+        break;
+      case 'patches':
+        solution = this.patchesSolver.solve(board);
         break;
     }
 
@@ -99,6 +117,10 @@ export class SolvePuzzleUseCase {
         return [{ type: 'SWIPE_ZIP_PATH', path: (solution as ZipSolution).path }];
       case 'mini-sudoku':
         return this.buildMiniSudokuSteps(board, solution as MiniSudokuSolution);
+      case 'sumbreak':
+        return this.buildSumbreakSteps(solution as SumbreakSolution);
+      case 'patches':
+        return this.buildPatchesSteps(board, solution as PatchesSolution);
     }
   }
 
@@ -156,5 +178,29 @@ export class SolvePuzzleUseCase {
       }
     }
     return steps;
+  }
+
+  private buildSumbreakSteps(solution: SumbreakSolution): SolutionStep[] {
+    const total = solution.moves.length;
+    return solution.moves.map((mv, idx) => ({
+      type: 'MERGE_SUMBREAK_PAIR',
+      from: mv.from,
+      to: mv.to,
+      resultingValue: mv.resultingValue,
+      stepIndex: idx + 1,
+      totalSteps: total,
+    }));
+  }
+
+  private buildPatchesSteps(
+    board: PatchesBoard,
+    solution: PatchesSolution,
+  ): SolutionStep[] {
+    const clueById = new Map(board.clues.map((c) => [c.id, c]));
+    return solution.patches.map((patch) => ({
+      type: 'DRAW_PATCH_RECT',
+      patch,
+      clue: clueById.get(patch.clueId)!,
+    }));
   }
 }

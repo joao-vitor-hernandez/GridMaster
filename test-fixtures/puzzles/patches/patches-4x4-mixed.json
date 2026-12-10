@@ -1,0 +1,27 @@
+{
+  "id": "patches-4x4-mixed",
+  "description": "4x4 Patches puzzle with numbered SQUARE, numbered VERTICAL_RECT, and unnumbered HORIZONTAL_RECT",
+  "expectValid": true,
+  "board": {
+    "kind": "patches",
+    "rows": 4,
+    "cols": 4,
+    "clues": [
+      { "id": 0, "row": 0, "col": 0, "shape": "SQUARE", "targetArea": 4 },
+      { "id": 1, "row": 0, "col": 2, "shape": "VERTICAL_RECT", "targetArea": 3 },
+      { "id": 2, "row": 1, "col": 3, "shape": "VERTICAL_RECT", "targetArea": 4 },
+      { "id": 3, "row": 2, "col": 1, "shape": "HORIZONTAL_RECT", "targetArea": 2 },
+      { "id": 4, "row": 3, "col": 0, "shape": "HORIZONTAL_RECT", "targetArea": null }
+    ]
+  },
+  "expectedSolution": {
+    "kind": "patches",
+    "patches": [
+      { "clueId": 0, "top": 0, "left": 0, "bottom": 1, "right": 1 },
+      { "clueId": 1, "top": 0, "left": 2, "bottom": 2, "right": 2 },
+      { "clueId": 2, "top": 0, "left": 3, "bottom": 3, "right": 3 },
+      { "clueId": 3, "top": 2, "left": 0, "bottom": 2, "right": 1 },
+      { "clueId": 4, "top": 3, "left": 0, "bottom": 3, "right": 2 }
+    ]
+  }
+}

@@ -19,6 +19,8 @@ const PUZZLE_LABELS: Readonly<Record<PuzzleType, string>> = {
   tango: 'Tango',
   zip: 'Zip',
   'mini-sudoku': 'Mini Sudoku',
+  sumbreak: 'Sumbreak',
+  patches: 'Patches',
 };
 
 const statusDot = document.getElementById('status-dot') as HTMLElement;
@@ -171,13 +173,13 @@ async function inspectCurrentTab(): Promise<void> {
     statusDot.dataset['state'] = 'idle';
     detectedGameEl.textContent = 'Aguardando tabuleiro';
     detectedMetaEl.textContent =
-      'Clique em "Começar" dentro do jogo (Queens, Tango, Zip ou Mini Sudoku) para exibir a grade.';
+      'Clique em "Começar" no jogo (Queens, Tango, Zip, Mini Sudoku, Sumbreak ou Patches) para exibir a grade.';
     solveBtn.disabled = true;
   } else {
     statusDot.dataset['state'] = 'idle';
     detectedGameEl.textContent = 'Abra um jogo no LinkedIn';
     detectedMetaEl.textContent =
-      'Navegue até linkedin.com/games (Queens, Tango, Zip ou Mini Sudoku) para ativar.';
+      'Navegue até linkedin.com/games (Queens, Tango, Zip, Mini Sudoku, Sumbreak ou Patches) para ativar.';
     solveBtn.disabled = true;
   }
 }

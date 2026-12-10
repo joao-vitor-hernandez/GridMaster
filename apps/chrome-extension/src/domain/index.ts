@@ -5,3 +5,5 @@ export { QueensSolver } from './solvers/QueensSolver.js';
 export { TangoSolver } from './solvers/TangoSolver.js';
 export { ZipSolver } from './solvers/ZipSolver.js';
 export { MiniSudokuSolver } from './solvers/MiniSudokuSolver.js';
+export { SumbreakSolver } from './solvers/SumbreakSolver.js';
+export { PatchesSolver, describePatchClue } from './solvers/PatchesSolver.js';

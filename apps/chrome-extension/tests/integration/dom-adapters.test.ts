@@ -15,7 +15,10 @@ import {
 } from '../../src/application/index.js';
 import type {
   MiniSudokuBoard,
+  PatchesBoard,
   QueensBoard,
+  SumbreakBoard,
+  SumbreakSolution,
   TangoBoard,
   ZipBoard,
 } from '../../src/domain/types.js';
@@ -511,5 +514,149 @@ describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Aut
 
     const plan = solveUseCase.solveBoard(extracted);
     expect(plan.solution).toEqual(expectedSolution);
+  });
+
+  it('should extract Sumbreak 3x3 DOM, show ONLY 1 active step arrow at 50% opacity, and advance automatically to step 2/8 after merge 1', async () => {
+    const { board } = loadFixtureBoard<SumbreakBoard>(
+      'sumbreak/sumbreak-3x3-linkedin-print.json',
+    );
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div id="sumbreak-grid"></div></body></html>',
+      { url: 'https://www.linkedin.com/games/sumbreak/' },
+    );
+    const doc = dom.window.document;
+    const gridEl = doc.getElementById('sumbreak-grid')!;
+
+    let idx = 0;
+    for (let r = 0; r < board.rows; r++) {
+      for (let c = 0; c < board.cols; c++) {
+        const cell = doc.createElement('div');
+        cell.className = 'sumbreak-cell';
+        cell.dataset['cellIdx'] = String(idx++);
+        const v = board.grid[r]![c];
+        if (v !== null && v !== undefined) {
+          const badge = doc.createElement('span');
+          badge.textContent = String(v);
+          cell.appendChild(badge);
+        }
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    expect(extracted.kind).toBe('sumbreak');
+    const plan = solveUseCase.solveBoard(extracted);
+    const sol = plan.solution as SumbreakSolution;
+    expect(sol.finalValue).toBe(16);
+    expect(sol.moves).toHaveLength(8);
+
+    await overlay.presentGuide(extracted, plan);
+
+    const step1 = doc.querySelector<SVGGElement>(
+      '[data-guide-step="sumbreak"][data-step-index="1"]',
+    )!;
+    const step2 = doc.querySelector<SVGGElement>(
+      '[data-guide-step="sumbreak"][data-step-index="2"]',
+    )!;
+
+    expect(step1.getAttribute('opacity')).toBe('0.5');
+    expect(step1.style.display).toBe('');
+    expect(step1.dataset['active']).toBe('true');
+    expect(step2.style.display).toBe('none');
+
+    // Simulate user performing move 1 in the DOM: `from` becomes empty, `to` becomes `resultingValue`
+    const located = locator.locate(doc)!;
+    const mv1 = sol.moves[0]!;
+    located.cells[mv1.from.row]![mv1.from.col]!.textContent = '';
+    located.cells[mv1.to.row]![mv1.to.col]!.textContent = String(mv1.resultingValue);
+
+    await vi.waitFor(() => {
+      expect(step1.dataset['completed']).toBe('true');
+      expect(step1.style.display).toBe('none');
+      expect(step2.dataset['active']).toBe('true');
+      expect(step2.style.display).toBe('');
+    });
+
+    await overlay.clearGuide();
+  });
+
+  it('should extract Patches 6x6 DOM purely from SVG shape geometry (dashed cross, vertical, square, horizontal) and auto-hide completed patch guide', async () => {
+    const { board, expectedSolution } = loadFixtureBoard<PatchesBoard>(
+      'patches/patches-6x6-linkedin-print.json',
+    );
+    const dom = new JSDOM(
+      '<!DOCTYPE html><html><body><div id="patches-grid"></div><p>Complete cada forma para preencher a grade</p></body></html>',
+      { url: 'https://www.linkedin.com/games/patches/' },
+    );
+    const doc = dom.window.document;
+    const gridEl = doc.getElementById('patches-grid')!;
+
+    for (let r = 0; r < board.rows; r++) {
+      for (let c = 0; c < board.cols; c++) {
+        const cell = doc.createElement('div');
+        cell.dataset['row'] = String(r);
+        cell.dataset['col'] = String(c);
+
+        const clue = board.clues.find((cl) => cl.row === r && cl.col === c);
+        if (clue) {
+          // Build SVG matching Print 2's exact visual geometry WITHOUT data-shape attributes!
+          let svgMarkup = '';
+          if (clue.shape === 'ANY_RECT') {
+            svgMarkup =
+              '<svg><rect width="36" height="22" fill="#8b5cf6" stroke-dasharray="3 2"/><rect width="22" height="36" fill="#8b5cf6" stroke-dasharray="3 2"/></svg>';
+          } else if (clue.shape === 'VERTICAL_RECT') {
+            svgMarkup = '<svg><rect width="20" height="36" fill="#dc2626"/></svg>';
+          } else if (clue.shape === 'SQUARE') {
+            svgMarkup = '<svg><rect width="28" height="28" fill="#ea580c"/></svg>';
+          } else {
+            svgMarkup = '<svg><rect width="36" height="22" fill="#ca8a04"/></svg>';
+          }
+          cell.innerHTML =
+            clue.targetArea !== null
+              ? `${svgMarkup}<span>${clue.targetArea}</span>`
+              : svgMarkup;
+        }
+        gridEl.appendChild(cell);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator, extractor);
+
+    const extracted = await extractor.extractActiveBoard();
+    expect(extracted.kind).toBe('patches');
+    const plan = solveUseCase.solveBoard(extracted);
+    expect(plan.solution).toEqual(expectedSolution);
+
+    await overlay.presentGuide(extracted, plan);
+
+    // Clue 0 covers (0,0)..(0,2)
+    const patch0Guide = doc.querySelector<SVGGElement>(
+      '[data-guide-step="patches"][data-clue-id="0"]',
+    )!;
+    const patch1Guide = doc.querySelector<SVGGElement>(
+      '[data-guide-step="patches"][data-clue-id="1"]',
+    )!;
+    expect(patch0Guide.getAttribute('opacity')).toBe('0.5');
+    expect(patch0Guide.style.display).toBe('');
+
+    // Mark cells (0,0), (0,1), (0,2) as filled -> ONLY patch 0 guide disappears!
+    const located = locator.locate(doc)!;
+    located.cells[0]![0]!.dataset['filled'] = 'true';
+    located.cells[0]![1]!.dataset['filled'] = 'true';
+    located.cells[0]![2]!.dataset['filled'] = 'true';
+
+    await vi.waitFor(() => {
+      expect(patch0Guide.dataset['completed']).toBe('true');
+      expect(patch0Guide.style.display).toBe('none');
+    });
+    expect(patch1Guide.style.display).toBe('');
+
+    await overlay.clearGuide();
   });
 });

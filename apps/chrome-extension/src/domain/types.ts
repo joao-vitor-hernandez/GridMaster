@@ -3,7 +3,13 @@
  * Zero external runtime dependencies (Clean Architecture Rule #1).
  */
 
-export type PuzzleType = 'queens' | 'tango' | 'zip' | 'mini-sudoku';
+export type PuzzleType =
+  | 'queens'
+  | 'tango'
+  | 'zip'
+  | 'mini-sudoku'
+  | 'sumbreak'
+  | 'patches';
 
 export interface CellCoord {
   readonly row: number;
@@ -113,15 +119,102 @@ export interface MiniSudokuSolution {
 }
 
 // ============================================================================
+// 5. SUMBREAK DOMAIN MODELS
+// ============================================================================
+
+export type SumbreakModifierOp = 'ADD' | 'MUL';
+
+export interface SumbreakModifier {
+  readonly row: number;
+  readonly col: number;
+  readonly op: SumbreakModifierOp;
+  readonly amount: number;
+}
+
+export interface SumbreakBoard {
+  readonly kind: 'sumbreak';
+  readonly rows: number;
+  readonly cols: number;
+  /** rows x cols matrix of positive integer tile values or null for empty/modifier cells */
+  readonly grid: ReadonlyArray<ReadonlyArray<number | null>>;
+  /** Optional wildcard modifier tiles (+N or xN) */
+  readonly modifiers?: ReadonlyArray<SumbreakModifier>;
+}
+
+export interface SumbreakMergeMove {
+  readonly from: CellCoord;
+  readonly to: CellCoord;
+  readonly resultingValue: number;
+}
+
+export interface SumbreakSolution {
+  readonly kind: 'sumbreak';
+  readonly moves: ReadonlyArray<SumbreakMergeMove>;
+  readonly finalCell: CellCoord;
+  readonly finalValue: number;
+}
+
+// ============================================================================
+// 6. PATCHES DOMAIN MODELS
+// ============================================================================
+
+export type PatchShapeType =
+  | 'SQUARE'
+  | 'VERTICAL_RECT'
+  | 'HORIZONTAL_RECT'
+  | 'ANY_RECT';
+
+export interface PatchClue {
+  readonly id: number;
+  readonly row: number;
+  readonly col: number;
+  readonly shape: PatchShapeType;
+  /** Exact cell count if numbered (e.g. 3, 4), or null if unnumbered */
+  readonly targetArea: number | null;
+  /** Optional CSS accent color hint for visual guide styling */
+  readonly colorHint?: string;
+}
+
+export interface PatchesBoard {
+  readonly kind: 'patches';
+  readonly rows: number;
+  readonly cols: number;
+  readonly clues: ReadonlyArray<PatchClue>;
+}
+
+export interface PlacedPatch {
+  readonly clueId: number;
+  readonly top: number;
+  readonly left: number;
+  readonly bottom: number;
+  readonly right: number;
+}
+
+export interface PatchesSolution {
+  readonly kind: 'patches';
+  /** Placed rectangles covering the entire grid, sorted by clueId ascending */
+  readonly patches: ReadonlyArray<PlacedPatch>;
+}
+
+// ============================================================================
 // UNIFIED POLYMORPHIC UNIONS & EXECUTION STEPS
 // ============================================================================
 
-export type PuzzleBoard = QueensBoard | TangoBoard | ZipBoard | MiniSudokuBoard;
+export type PuzzleBoard =
+  | QueensBoard
+  | TangoBoard
+  | ZipBoard
+  | MiniSudokuBoard
+  | SumbreakBoard
+  | PatchesBoard;
+
 export type PuzzleSolution =
   | QueensSolution
   | TangoSolution
   | ZipSolution
-  | MiniSudokuSolution;
+  | MiniSudokuSolution
+  | SumbreakSolution
+  | PatchesSolution;
 
 export type SolutionStep =
   | { readonly type: 'PLACE_QUEEN'; readonly target: CellCoord }
@@ -135,6 +228,19 @@ export type SolutionStep =
       readonly type: 'PLACE_SUDOKU_DIGIT';
       readonly target: CellCoord;
       readonly digit: number;
+    }
+  | {
+      readonly type: 'MERGE_SUMBREAK_PAIR';
+      readonly from: CellCoord;
+      readonly to: CellCoord;
+      readonly resultingValue: number;
+      readonly stepIndex: number;
+      readonly totalSteps: number;
+    }
+  | {
+      readonly type: 'DRAW_PATCH_RECT';
+      readonly patch: PlacedPatch;
+      readonly clue: PatchClue;
     };
 
 export interface SolutionPlan {

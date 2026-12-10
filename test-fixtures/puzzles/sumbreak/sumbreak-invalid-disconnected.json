@@ -1,0 +1,15 @@
+{
+  "id": "sumbreak-invalid-disconnected",
+  "description": "Unsolvable 3x3 Sumbreak board with two disconnected islands separated by permanent empty spaces",
+  "expectValid": false,
+  "board": {
+    "kind": "sumbreak",
+    "rows": 3,
+    "cols": 3,
+    "grid": [
+      [2, 2, null],
+      [null, null, null],
+      [null, 4, 4]
+    ]
+  }
+}

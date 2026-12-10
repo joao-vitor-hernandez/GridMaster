@@ -93,6 +93,18 @@ export class HumanCadenceScheduler {
         const cellCount = Math.max(1, step.path.length - 1);
         const perCell = this.randInt(cfg.swipePerCellMinMs, cfg.swipePerCellMaxMs);
         durationMs = cellCount * perCell;
+      } else if (step.type === 'MERGE_SUMBREAK_PAIR') {
+        // Short 1-cell drag + brief pause for merge animation
+        const perCell = this.randInt(cfg.swipePerCellMinMs, cfg.swipePerCellMaxMs);
+        durationMs = perCell * 2;
+      } else if (step.type === 'DRAW_PATCH_RECT') {
+        const span =
+          step.patch.bottom -
+          step.patch.top +
+          (step.patch.right - step.patch.left) +
+          1;
+        const perCell = this.randInt(cfg.swipePerCellMinMs, cfg.swipePerCellMaxMs);
+        durationMs = Math.max(1, span) * perCell;
       } else {
         durationMs = this.randInt(cfg.tapPressMinMs, cfg.tapPressMaxMs);
       }

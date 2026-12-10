@@ -1,0 +1,18 @@
+{
+  "id": "sumbreak-4x4-chained",
+  "description": "4x4 Sumbreak puzzle with permanent empty gaps where a single forced chain of doublings reaches one 32 tile",
+  "expectValid": true,
+  "board": {
+    "kind": "sumbreak",
+    "rows": 4,
+    "cols": 4,
+    "grid": [
+      [1, 1, 2, null],
+      [null, null, 4, null],
+      [null, null, 8, 16],
+      [null, null, null, null]
+    ]
+  },
+  "expectedFinalValue": 32,
+  "expectedMoveCount": 5
+}

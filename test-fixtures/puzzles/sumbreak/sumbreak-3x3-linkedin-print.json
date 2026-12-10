@@ -1,0 +1,17 @@
+{
+  "id": "sumbreak-3x3-linkedin-print",
+  "description": "Real 3x3 LinkedIn Sumbreak puzzle (9 tiles summing to 16) where direction of initial 1+1 merge determines solvability",
+  "expectValid": true,
+  "board": {
+    "kind": "sumbreak",
+    "rows": 3,
+    "cols": 3,
+    "grid": [
+      [1, 2, 1],
+      [1, 2, 1],
+      [2, 2, 4]
+    ]
+  },
+  "expectedFinalValue": 16,
+  "expectedMoveCount": 8
+}

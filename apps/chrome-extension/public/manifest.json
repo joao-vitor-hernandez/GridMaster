@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "GridMaster — Daily Logic Puzzle Assistant",
   "short_name": "GridMaster",
-  "version": "0.2.1",
-  "description": "Instant mathematical guide and solver for daily grid logic puzzles (Queens, Tango, Zip, and Mini Sudoku) with zero-error verification.",
+  "version": "0.3.0",
+  "description": "Instant mathematical guide and solver for daily grid logic puzzles (Queens, Tango, Zip, Mini Sudoku, Sumbreak, and Patches) with zero-error verification.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",

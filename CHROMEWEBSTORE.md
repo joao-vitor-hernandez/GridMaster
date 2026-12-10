@@ -8,13 +8,13 @@
 GridMaster — Daily Logic Puzzle Assistant
 
 **Short Description** [REQUIRED]
-Instant visual solution guide for daily grid logic puzzles (Queens, Tango, Zip, and Mini Sudoku) computed 100% locally.
+Instant visual solution guide for daily grid logic puzzles (Queens, Tango, Zip, Mini Sudoku, Sumbreak, and Patches) computed locally.
 
 **Detailed Description** [REQUIRED]
 GridMaster provides an instant, mathematically verified visual guide directly over daily grid logic puzzles so you can check solutions, learn deduction patterns, or complete boards without errors.
 
 Key features:
-Supports four daily logic puzzle formats: Queens (colored region non-adjacent queens), Tango (Sun and Moon balance with equal and opposite connectors), Zip (full-grid ordered checkpoint paths with walls), and Mini Sudoku (6x6 logic grids).
+Supports six daily logic puzzle formats: Queens (colored region non-adjacent queens), Tango (Sun and Moon balance with equal and opposite connectors), Zip (full-grid ordered checkpoint paths with walls), Mini Sudoku (6x6 logic grids), Sumbreak (step-by-step equal-number merge reduction), and Patches (rectangular and square geometric grid partitioning).
 Displays a non-intrusive visual guide aligned over the puzzle cells without blocking your mouse or changing page layout.
 Verifies every solution against all game rules before showing any hint to guarantee zero mistakes.
 Adapts automatically to your system light and dark theme preferences.
@@ -91,6 +91,7 @@ https://github.com/joao-vitor-hernandez/GridMaster
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 0.3.0 | 2026-12-09 | Added Sumbreak (step-by-step reactive merge arrow guide) and Patches (geometric SVG clue classification & 50% translucent region guides). | Draft |
 | 0.2.0 | 2026-12-09 | Initial Manifest V3 release with Queens, Tango, Zip, and Mini Sudoku solvers, SVG Visual Guide, and adaptive light/dark popup UI. | Draft |
 
 ## Review Notes

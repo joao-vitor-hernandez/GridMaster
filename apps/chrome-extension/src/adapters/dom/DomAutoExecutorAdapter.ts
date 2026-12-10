@@ -4,6 +4,7 @@ import type {
 } from '../../application/ports/Ports.js';
 import type {
   CellCoord,
+  PlacedPatch,
   PuzzleBoard,
   SolutionPlan,
   TangoSymbol,
@@ -78,6 +79,18 @@ export class DomAutoExecutorAdapter implements SolutionExecutorPort {
             item.durationMs,
             signal,
           );
+          break;
+        case 'MERGE_SUMBREAK_PAIR':
+          await this.executeSumbreakMerge(
+            located,
+            step.from,
+            step.to,
+            item.durationMs,
+            signal,
+          );
+          break;
+        case 'DRAW_PATCH_RECT':
+          await this.executePatchDrag(located, step.patch, item.durationMs, signal);
           break;
       }
     }
@@ -203,6 +216,57 @@ export class DomAutoExecutorAdapter implements SolutionExecutorPort {
     if (padBtn) {
       await this.simulateHumanTap(padBtn, pressMs, signal);
     }
+  }
+
+  private async executeSumbreakMerge(
+    located: LocatedDomGrid,
+    from: CellCoord,
+    to: CellCoord,
+    durationMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const fromCell = located.cells[from.row]?.[from.col];
+    const toCell = located.cells[to.row]?.[to.col];
+    if (!fromCell || !toCell) return;
+
+    // 1. Primary gesture: smooth drag from `fromCell` onto `toCell`
+    await this.executeZipDrag(located, [from, to], durationMs, signal);
+
+    // 2. Closed-loop fallback: if `fromCell` still holds a tile, use tap-from -> tap-to
+    if (this.extractor.detectSumbreakCell(fromCell) !== null) {
+      const tapMs = Math.max(0, Math.round(durationMs * 0.35));
+      await this.simulateHumanTap(fromCell, tapMs, signal);
+      if (tapMs > 0) {
+        await this.sleepFn(tapMs, signal);
+      }
+      await this.simulateHumanTap(toCell, tapMs, signal);
+    }
+  }
+
+  private async executePatchDrag(
+    located: LocatedDomGrid,
+    patch: PlacedPatch,
+    durationMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    // Corner-to-corner drag path from (top, left) across to (bottom, right)
+    const dragCoords: CellCoord[] = [];
+    for (let c = patch.left; c <= patch.right; c++) {
+      dragCoords.push({ row: patch.top, col: c });
+    }
+    for (let r = patch.top + 1; r <= patch.bottom; r++) {
+      dragCoords.push({ row: r, col: patch.right });
+    }
+
+    if (dragCoords.length === 1) {
+      const single = located.cells[patch.top]?.[patch.left];
+      if (single) {
+        await this.simulateHumanTap(single, durationMs, signal);
+      }
+      return;
+    }
+
+    await this.executeZipDrag(located, dragCoords, durationMs, signal);
   }
 
   private async simulateHumanTap(

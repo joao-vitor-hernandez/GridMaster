@@ -27,6 +27,8 @@ O sistema tem como objetivo **extrair, resolver matematicamente sem erros e assi
 | **Tango** | *Binary Puzzle CSP* com restrições relacionais (`=`, `×`) | Propagação de Restrições iterativa + Backtracking com poda imediata de triplas e paridade de linha/coluna | `< 2 ms` | 100% |
 | **Zip** | *Hamiltonian Path* ordenado em grafo de grade com barreiras | Busca em Profundidade (*DFS*) guiada por checkpoints (`1..K`) + Poda por conectividade (* Flood-Fill / Grau morto*) | `< 5 ms` | 100% |
 | **Mini Sudoku** | *Exact Cover* em grade `6x6` (blocos `2x3`) | Propagação *Naked/Hidden Singles* + Backtracking com *Bitmasks* | `< 1 ms` | 100% |
+| **Sumbreak** | Redução de grafo ortogonal por fusão de pares iguais | Busca *DFS* com Tabela de Transposição (Memoização) + Poda de Ilhas Desconectadas + Poda de Paridade/Vizinhança do Valor Mínimo | `< 3 ms` | 100% |
+| **Patches** | *Exact Cover* retangular geométrico (variante *Shikaku*) | Pré-geração de retângulos candidatos + *Exact Cover* bidirecional com MRV por pista e por célula (`SQUARE`, `VERTICAL_RECT`, `HORIZONTAL_RECT`, `ANY_RECT`) | `< 2 ms` | 100% |
 | **Crossclimb** | Semântica + *Word Ladder Graph* (Distância de Hamming = 1) | Inferência estruturada via LLM (`SemanticSolverPort`) + Validação/Busca em Grafo Léxico de 1 letra de diferença | `< 1.5 s` | Alta precisão validada por grafo |
 | **Pinpoint** | Associação Semântica Indutiva | Inferência estruturada com ranking de confiança via LLM (`SemanticSolverPort`) | `< 1.0 s` | Probabilístico com score |
 

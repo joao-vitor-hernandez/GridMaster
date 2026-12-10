@@ -10,7 +10,8 @@ Este documento é a **fonte única de verdade** para o progresso do projeto. Cad
 flowchart LR
     P0["Fase 0<br/>Arquitetura & Git"] --> P1["Fase 1<br/>Solvers & Fixtures"]
     P1 --> P2["Fase 2<br/>Extensão Chrome MV3"]
-    P2 --> P3["Fase 3<br/>Android Core & Visão"]
+    P2 --> P25["Fase 2.5<br/>Sumbreak & Patches"]
+    P25 --> P3["Fase 3<br/>Android Core & Visão"]
     P3 --> P4["Fase 4<br/>Android Overlay & .APK"]
     P4 --> P5["Fase 5<br/>Jogos com IA (Opcional)"]
     P5 --> P6["Fase 6<br/>Play Store & Web Store"]
@@ -59,19 +60,30 @@ flowchart LR
 
 ---
 
+## Fase 2.5 — Expansão de Novos Puzzles Lógicos (*Sumbreak* & *Patches*) (Concluída)
+*Objetivo: Incorporar os dois novos puzzles matemáticos recém-lançados no LinkedIn à arquitetura limpa, fixtures canônicas e Extensão Chrome antes do porte Android.*
+
+- [x] Criar fixtures canônicas JSON em `test-fixtures/puzzles/sumbreak/` e `test-fixtures/puzzles/patches/` (incluindo os tabuleiros reais capturados em produção e casos sem solução).
+- [x] Implementar entidades de Domínio, `SumbreakSolver` (DFS com memoização + poda de ilhas desconectadas + poda de paridade/vizinhança do valor mínimo) e `PatchesSolver` (*Exact Cover* bidirecional com MRV por pista e por célula + suporte às 4 formas com ou sem número).
+- [x] Estender `SolutionVerifier` (simulação passo a passo do *Sumbreak* até sobrar 1 peça e validação geométrica completa de cobertura exata sem sobreposição no *Patches*) e `SolvePuzzleUseCase`.
+- [x] Estender `DomGridLocator` e `DomBoardExtractorAdapter` para detectar e extrair *Sumbreak* (peças circulares numeradas e espaços vazios) e *Patches* (classificação geométrica/SVG de *Quadrado*, *Retângulo Vertical*, *Retângulo Horizontal* e *Qualquer Formato* tracejado).
+- [x] Implementar Guia Visual SVG 50% translúcido e reativo:
+  - **Sumbreak:** Seta passo a passo inteligente (`Passo k/N: origem ➔ destino`) que avança automaticamente a cada fusão realizada (e recalcula se o usuário fizer outro movimento).
+  - **Patches:** Contornos retangulares translúcidos por região que desaparecem individualmente quando cada bloco é preenchido.
+- [x] Implementar `DomAutoExecutorAdapter` para arrastos sequenciais do *Sumbreak* e arrastos canto-a-canto (`top-left ➔ bottom-right`) do *Patches*.
+- **Critério de Pronto (DoD):** Todos os 6 jogos lógicos (*Queens, Tango, Zip, Mini Sudoku, Sumbreak e Patches*) resolvidos em `< 5 ms` com testes unitários + integração DOM 100% verdes.
+
+---
+
 ## Fase 3 — App Android Nativo: Projeto, Domínio Kotlin e Visão Computacional (Próxima)
-*Objetivo: Criar a base nativa Android e garantir que o celular consiga "enxergar" qualquer tabuleiro na tela com 100% de exatidão.*
+*Objetivo: Criar a base nativa Android e garantir que o celular consiga "enxergar" qualquer tabuleiro dos 6 jogos na tela com 100% de exatidão.*
 
 - [ ] Criar projeto `apps/android-app/` em **Kotlin + Jetpack Compose** configurando os *Product Flavors*:
   - `personalDev` (gera `.apk` com suporte a Auto-Click + Overlay).
   - `playStore` (gera `.aab` exclusivo com Overlay Visual, zero `AccessibilityService`).
-- [ ] Portar a camada `domain/` (`Solvers` + `SolutionVerifier`) para Kotlin puro e validar contra a mesma pasta `../../test-fixtures/puzzles/` via JUnit.
+- [ ] Portar a camada `domain/` (todos os 6 `Solvers` + `SolutionVerifier`) para Kotlin puro e validar contra a mesma pasta `../../test-fixtures/puzzles/` via JUnit.
 - [ ] Implementar serviço de captura sob demanda com `MediaProjection` (`ForegroundService` leve).
-- [ ] Implementar `VisionBoardExtractorAdapter` (processamento de `Bitmap` local *on-device*):
-  - [ ] Detecção automática do retângulo do tabuleiro (Light Mode e Dark Mode).
-  - [ ] Extração de grade e agrupamento de cores para **Queens**.
-  - [ ] Reconhecimento de Sóis, Luas e conectores (`=`, `×`) para **Tango**.
-  - [ ] Detecção de paredes espessas e dígitos dos checkpoints para **Zip** e **Mini Sudoku**.
+- [ ] Implementar `VisionBoardExtractorAdapter` (processamento de `Bitmap` local *on-device*) cobrindo **Queens**, **Tango**, **Zip**, **Mini Sudoku**, **Sumbreak** e **Patches**.
 - [ ] Criar testes de integração com screenshots reais de diferentes telas Android.
 - **Critério de Pronto (DoD):** Dado um print real do jogo no Android, o extrator reconstrói a matriz lógica exata e o `SolutionVerifier` aprova a solução 100% das vezes.
 

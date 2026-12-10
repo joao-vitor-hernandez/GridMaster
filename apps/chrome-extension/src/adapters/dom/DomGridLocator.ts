@@ -33,6 +33,9 @@ const UNIVERSAL_CELL_SELECTORS: ReadonlyArray<string> = [
   '.mini-sudoku-cell',
   '.sudoku-cell',
   '[class*="sudoku-cell" i]',
+  '[class*="sumbreak-cell" i]',
+  '[class*="sumbreak-tile" i]',
+  '[class*="patches-cell" i]',
   '[role="gridcell"]',
 ];
 
@@ -139,7 +142,53 @@ const PUZZLE_SPECS: ReadonlyArray<CandidateSelectorSpec> = [
       '[role="gridcell"]',
     ],
   },
+  {
+    puzzleType: 'sumbreak',
+    containerSelectors: [
+      '[data-puzzle="sumbreak"]',
+      '#sumbreak-grid',
+      '.sumbreak-grid',
+      '.sumbreak-board',
+      '[id*="sumbreak" i]',
+      '[class*="sumbreak-grid" i]',
+      '[class*="sumbreak-board" i]',
+      '[data-testid*="sumbreak" i]',
+      '[aria-label*="sumbreak" i]',
+    ],
+    cellSelectors: [
+      '[data-cell]',
+      '.sumbreak-cell',
+      '[class*="sumbreak-cell" i]',
+      '[class*="sumbreak-tile" i]',
+      '[data-cell-idx]',
+      '[role="gridcell"]',
+    ],
+  },
+  {
+    puzzleType: 'patches',
+    containerSelectors: [
+      '[data-puzzle="patches"]',
+      '#patches-grid',
+      '.patches-grid',
+      '.patches-board',
+      '[id*="patches-grid" i]',
+      '[class*="patches-grid" i]',
+      '[class*="patches-board" i]',
+      '[data-testid*="patches" i]',
+      '[aria-label*="patches" i]',
+    ],
+    cellSelectors: [
+      '[data-cell]',
+      '.patches-cell',
+      '[class*="patches-cell" i]',
+      '[data-cell-idx]',
+      '[role="gridcell"]',
+    ],
+  },
 ];
+
+/** Minimum cell count for generic (non-selector) discovery tiers; Sumbreak boards can be 3x3. */
+const MIN_GENERIC_CELLS = 9;
 
 /**
  * Queries elements across both light DOM and open Shadow DOM roots.
@@ -242,7 +291,7 @@ export class DomGridLocator {
     // Tier 2: Direct cell attribute discovery (`[data-cell-idx]`, `[data-row][data-col]`, `[role="gridcell"]`)
     for (const cellSel of UNIVERSAL_CELL_SELECTORS) {
       const allMatchingCells = querySelectorAllDeep<HTMLElement>(doc, cellSel);
-      if (allMatchingCells.length >= 16) {
+      if (allMatchingCells.length >= MIN_GENERIC_CELLS) {
         const grouped = this.groupCellsByBoardContainer(allMatchingCells);
         for (const [container, cells] of grouped) {
           const organized = this.organizeCellsMatrix(container, cells);
@@ -291,7 +340,7 @@ export class DomGridLocator {
     // If cells are flat inside one grid container (e.g. 36 cells in 1 parent)
     const groups: Array<[HTMLElement, HTMLElement[]]> = [];
     for (const [parent, list] of byParent.entries()) {
-      if (list.length >= 16) {
+      if (list.length >= MIN_GENERIC_CELLS) {
         groups.push([parent, list]);
       }
     }
@@ -309,7 +358,7 @@ export class DomGridLocator {
       byGrandParent.set(gp, list);
     }
     for (const [gp, list] of byGrandParent.entries()) {
-      if (list.length >= 16) {
+      if (list.length >= MIN_GENERIC_CELLS) {
         groups.push([gp, list]);
       }
     }
@@ -360,7 +409,7 @@ export class DomGridLocator {
           return cellAspect >= 0.75 && cellAspect <= 1.33;
         });
 
-        if (squareCells.length < 16 || squareCells.length > 144) continue;
+        if (squareCells.length < MIN_GENERIC_CELLS || squareCells.length > 144) continue;
 
         // Verify all cells in squareCells have nearly identical width & height
         const refRect = squareCells[0]!.getBoundingClientRect();
@@ -420,6 +469,8 @@ export class DomGridLocator {
       return 'zip';
     }
     if (lower.includes('mini-sudoku') || lower.includes('sudoku')) return 'mini-sudoku';
+    if (/\bsumbreak\b/.test(lower) || lower.includes('/sumbreak')) return 'sumbreak';
+    if (/\bpatches\b/.test(lower) || lower.includes('/patches')) return 'patches';
     return null;
   }
 
@@ -463,9 +514,26 @@ export class DomGridLocator {
     // 3. DOM Content Fingerprinting (works even in about:blank iframes without URL hints)
     const flatCells = cells.flat();
     const win = doc.defaultView;
+    const bodyText = (doc.body?.textContent ?? '').toLowerCase();
 
-    // Queens fingerprint: 4+ distinct non-neutral cell background colors or cell-color-* classes
-    if (rows === cols) {
+    if (
+      bodyText.includes('complete cada forma') ||
+      bodyText.includes('complete each shape') ||
+      flatCells.some((c) => c.dataset['shape'] !== undefined)
+    ) {
+      return 'patches';
+    }
+
+    const numbersFound: number[] = [];
+    for (const cell of flatCells) {
+      const t = (cell.textContent ?? '').trim();
+      if (/^\d+$/.test(t)) {
+        numbersFound.push(Number.parseInt(t, 10));
+      }
+    }
+
+    // Queens fingerprint: square grid with NO numeric cells and 4+ distinct cell background colors
+    if (rows === cols && numbersFound.length === 0) {
       const bgColors = new Set<string>();
       let hasColorClass = false;
       for (const cell of flatCells) {
@@ -484,7 +552,7 @@ export class DomGridLocator {
     }
 
     // Tango fingerprint: even square grid with Sun/Moon aria/SVG or '=' / '×' connectors
-    if (rows === cols && rows % 2 === 0) {
+    if (rows === cols && rows % 2 === 0 && numbersFound.length === 0) {
       const containerHtml = container.innerHTML.toLowerCase();
       if (
         containerHtml.includes('lotka') ||
@@ -492,15 +560,6 @@ export class DomGridLocator {
         container.querySelector('[data-connector], [class*="edge" i], [class*="connector" i]')
       ) {
         return 'tango';
-      }
-    }
-
-    // Distinguish Zip vs Mini Sudoku by numeric cell labels
-    const numbersFound: number[] = [];
-    for (const cell of flatCells) {
-      const t = (cell.textContent ?? '').trim();
-      if (/^\d+$/.test(t)) {
-        numbersFound.push(Number.parseInt(t, 10));
       }
     }
 
@@ -514,6 +573,25 @@ export class DomGridLocator {
       ) {
         return 'zip';
       }
+
+      // Sumbreak fingerprint: orthogonally adjacent cells holding identical numbers (illegal in Sudoku!)
+      let hasAdjacentEqualNumbers = false;
+      for (let r = 0; r < rows && !hasAdjacentEqualNumbers; r++) {
+        for (let c = 0; c < cols; c++) {
+          const v = (cells[r]![c]!.textContent ?? '').trim();
+          if (!/^\d+$/.test(v)) continue;
+          const right = c + 1 < cols ? (cells[r]![c + 1]!.textContent ?? '').trim() : '';
+          const down = r + 1 < rows ? (cells[r + 1]![c]!.textContent ?? '').trim() : '';
+          if (v === right || v === down) {
+            hasAdjacentEqualNumbers = true;
+            break;
+          }
+        }
+      }
+      if (hasAdjacentEqualNumbers) {
+        return 'sumbreak';
+      }
+
       if (rows === 6 && cols === 6 && numbersFound.every((n) => n >= 1 && n <= 6)) {
         return 'mini-sudoku';
       }
@@ -559,7 +637,7 @@ export class DomGridLocator {
         el.id !== 'gridmaster-solution-overlay' && el.tagName.toLowerCase() !== 'svg',
     );
     const sqrt = Math.round(Math.sqrt(direct.length));
-    if (direct.length >= 16 && sqrt * sqrt === direct.length) {
+    if (direct.length >= MIN_GENERIC_CELLS && sqrt * sqrt === direct.length) {
       return direct;
     }
     return [];

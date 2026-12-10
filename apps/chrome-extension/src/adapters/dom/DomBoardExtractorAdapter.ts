@@ -3,8 +3,15 @@ import { InvalidBoardError } from '../../domain/errors.js';
 import type {
   CellCoord,
   MiniSudokuBoard,
+  PatchClue,
+  PatchesBoard,
+  PatchShapeType,
+  PlacedPatch,
   PuzzleBoard,
   QueensBoard,
+  SumbreakBoard,
+  SumbreakModifier,
+  SumbreakModifierOp,
   TangoBoard,
   TangoConnector,
   TangoConnectorType,
@@ -14,6 +21,11 @@ import type {
   ZipWall,
 } from '../../domain/types.js';
 import { DomGridLocator, type LocatedDomGrid } from './DomGridLocator.js';
+
+export type DetectedSumbreakCell =
+  | { readonly kind: 'NUMBER'; readonly value: number }
+  | { readonly kind: 'MODIFIER'; readonly op: SumbreakModifierOp; readonly amount: number }
+  | null;
 
 /**
  * Hexagonal Adapter: Extracts canonical Domain Boards from the live browser DOM.
@@ -35,7 +47,7 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
     const grid = this.locateGrid();
     if (!grid) {
       throw new InvalidBoardError(
-        'Nenhum tabuleiro ativo (Queens, Tango, Zip ou Mini Sudoku) foi encontrado na página.',
+        'Nenhum tabuleiro ativo (Queens, Tango, Zip, Mini Sudoku, Sumbreak ou Patches) foi encontrado na página.',
       );
     }
     return this.extractFromLocatedGrid(grid);
@@ -51,6 +63,10 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
         return this.extractZip(located);
       case 'mini-sudoku':
         return this.extractMiniSudoku(located);
+      case 'sumbreak':
+        return this.extractSumbreak(located);
+      case 'patches':
+        return this.extractPatches(located);
     }
   }
 
@@ -929,6 +945,372 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
         '[data-visited="true"], .trail-cell-path, .trail-path, [class*="path-segment" i]',
       ),
     );
+  }
+
+  // ==========================================================================
+  // 5. SUMBREAK EXTRACTION
+  // ==========================================================================
+
+  public extractSumbreak(located: LocatedDomGrid): SumbreakBoard {
+    const { rows, cols } = located;
+    const win = located.container.ownerDocument.defaultView;
+    const grid: Array<Array<number | null>> = [];
+    const modifiers: SumbreakModifier[] = [];
+
+    for (let r = 0; r < rows; r++) {
+      const rowArr: Array<number | null> = [];
+      for (let c = 0; c < cols; c++) {
+        const cell = located.cells[r]![c]!;
+        const parsed = this.detectSumbreakCell(cell, win);
+        if (!parsed) {
+          rowArr.push(null);
+        } else if (parsed.kind === 'NUMBER') {
+          rowArr.push(parsed.value);
+        } else {
+          rowArr.push(null);
+          modifiers.push({
+            row: r,
+            col: c,
+            op: parsed.op,
+            amount: parsed.amount,
+          });
+        }
+      }
+      grid.push(rowArr);
+    }
+
+    return {
+      kind: 'sumbreak',
+      rows,
+      cols,
+      grid,
+      ...(modifiers.length > 0 ? { modifiers } : {}),
+    };
+  }
+
+  public detectSumbreakCell(
+    cell: HTMLElement,
+    win: Window | null = cell.ownerDocument.defaultView,
+  ): DetectedSumbreakCell {
+    if (cell.dataset['empty'] === 'true' || !this.isWallElementVisible(cell, win)) {
+      return null;
+    }
+
+    // Check explicit data attributes first
+    if (cell.dataset['modifier']) {
+      const mod = this.parseSumbreakToken(cell.dataset['modifier']);
+      if (mod) return mod;
+    }
+    if (cell.dataset['value'] !== undefined) {
+      const parsed = this.parseSumbreakToken(cell.dataset['value']);
+      return parsed;
+    }
+
+    // Read visible text ONLY from visible child nodes (so merged tiles hidden with opacity:0/display:none return null!)
+    const visibleText = this.extractVisibleText(cell, win).trim();
+    if (visibleText) {
+      const parsed = this.parseSumbreakToken(visibleText);
+      if (parsed) return parsed;
+    }
+
+    const aria = cell.getAttribute('aria-label');
+    if (aria) {
+      const stripped = aria.replace(
+        /\b(?:row|linha|col|column|coluna|cell|célula|celula)\s*[:#-]?\s*\d+/gi,
+        ' ',
+      );
+      if (!/\b(?:empty|vazi[oa]|blank)\b/i.test(stripped)) {
+        const modMatch = /([+×x*]\s*\d+)/i.exec(stripped);
+        if (modMatch?.[1]) {
+          const parsedMod = this.parseSumbreakToken(modMatch[1]);
+          if (parsedMod) return parsedMod;
+        }
+        const numMatch = stripped.match(/\b([1-9]\d*)\b/g);
+        if (numMatch && numMatch.length === 1) {
+          return { kind: 'NUMBER', value: Number.parseInt(numMatch[0]!, 10) };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private extractVisibleText(el: HTMLElement, win: Window | null): string {
+    if (!this.isWallElementVisible(el, win)) return '';
+    let acc = '';
+    for (const node of Array.from(el.childNodes)) {
+      if (node.nodeType === 3) {
+        acc += node.textContent ?? '';
+      } else if (node.nodeType === 1) {
+        acc += this.extractVisibleText(node as HTMLElement, win);
+      }
+    }
+    return acc;
+  }
+
+  private parseSumbreakToken(raw: string): DetectedSumbreakCell {
+    const cleaned = raw.replace(/\s+/g, '');
+    if (!cleaned) return null;
+
+    if (/^\+\d+$/.test(cleaned)) {
+      const amt = Number.parseInt(cleaned.slice(1), 10);
+      return amt > 0 ? { kind: 'MODIFIER', op: 'ADD', amount: amt } : null;
+    }
+    if (/^[×x*]\d+$/i.test(cleaned)) {
+      const amt = Number.parseInt(cleaned.slice(1), 10);
+      return amt > 0 ? { kind: 'MODIFIER', op: 'MUL', amount: amt } : null;
+    }
+    if (/^\d+$/.test(cleaned)) {
+      const val = Number.parseInt(cleaned, 10);
+      return val > 0 ? { kind: 'NUMBER', value: val } : null;
+    }
+    return null;
+  }
+
+  // ==========================================================================
+  // 6. PATCHES EXTRACTION
+  // ==========================================================================
+
+  public extractPatches(located: LocatedDomGrid): PatchesBoard {
+    const { rows, cols } = located;
+    const win = located.container.ownerDocument.defaultView;
+    const clues: PatchClue[] = [];
+    let nextId = 0;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cell = located.cells[r]![c]!;
+        const clue = this.detectPatchClueAt(cell, r, c, nextId, win);
+        if (clue) {
+          clues.push(clue);
+          nextId++;
+        }
+      }
+    }
+
+    if (clues.length === 0) {
+      throw new InvalidBoardError(
+        'Nenhuma pista geométrica (Patches) foi encontrada nas células do tabuleiro.',
+      );
+    }
+
+    return {
+      kind: 'patches',
+      rows,
+      cols,
+      clues,
+    };
+  }
+
+  public isPatchRectCompleted(located: LocatedDomGrid, patch: PlacedPatch): boolean {
+    for (let r = patch.top; r <= patch.bottom; r++) {
+      for (let c = patch.left; c <= patch.right; c++) {
+        const cell = located.cells[r]?.[c];
+        if (!cell) return false;
+        const filled =
+          cell.dataset['filled'] === 'true' ||
+          cell.dataset['patchId'] !== undefined ||
+          /\b[\w-]*(?:filled|covered|completed|claimed|locked-patch)\b/i.test(
+            typeof cell.className === 'string' ? cell.className : '',
+          );
+        if (!filled) return false;
+      }
+    }
+    return true;
+  }
+
+  private detectPatchClueAt(
+    cell: HTMLElement,
+    row: number,
+    col: number,
+    id: number,
+    win: Window | null,
+  ): PatchClue | null {
+    // 1. Parse optional target area integer
+    const rawAreaAttr = cell.dataset['area'] ?? cell.dataset['size'] ?? cell.dataset['number'];
+    let targetArea: number | null = null;
+
+    if (rawAreaAttr !== undefined && /^\d+$/.test(rawAreaAttr.trim())) {
+      const n = Number.parseInt(rawAreaAttr.trim(), 10);
+      if (n > 0) targetArea = n;
+    } else {
+      const txt = this.extractVisibleText(cell, win).trim();
+      if (/^\d+$/.test(txt)) {
+        const n = Number.parseInt(txt, 10);
+        if (n > 0) targetArea = n;
+      } else {
+        const aria = cell.getAttribute('aria-label');
+        if (aria) {
+          targetArea = this.parseDigitFromAriaLabel(aria, 144);
+        }
+      }
+    }
+
+    // 2. Detect shape constraint (explicit dataset/aria/class OR inner SVG/badge geometry)
+    const explicitShape = this.detectExplicitPatchShape(cell);
+    const geometricInfo = this.detectGeometricPatchBadge(cell, win);
+
+    const shape = explicitShape ?? geometricInfo?.shape ?? (targetArea !== null ? 'ANY_RECT' : null);
+    if (!shape) {
+      return null; // Empty non-clue cell!
+    }
+
+    const colorHint = cell.dataset['color'] ?? geometricInfo?.colorHint;
+    return {
+      id,
+      row,
+      col,
+      shape,
+      targetArea,
+      ...(colorHint ? { colorHint } : {}),
+    };
+  }
+
+  private detectExplicitPatchShape(cell: HTMLElement): PatchShapeType | null {
+    const ds = (cell.dataset['shape'] ?? '').toUpperCase();
+    if (
+      ds === 'SQUARE' ||
+      ds === 'VERTICAL_RECT' ||
+      ds === 'HORIZONTAL_RECT' ||
+      ds === 'ANY_RECT'
+    ) {
+      return ds;
+    }
+
+    const tokens = [
+      cell.dataset['shape'] ?? '',
+      cell.dataset['clueType'] ?? '',
+      cell.getAttribute('aria-label') ?? '',
+      cell.getAttribute('title') ?? '',
+      typeof cell.className === 'string' ? cell.className : '',
+      ...Array.from(cell.querySelectorAll<HTMLElement>('*')).map((el) =>
+        [
+          el.dataset['shape'] ?? '',
+          el.dataset['testid'] ?? '',
+          el.getAttribute('aria-label') ?? '',
+          el.getAttribute('title') ?? '',
+          typeof el.className === 'string' ? el.className : '',
+        ].join(' '),
+      ),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    if (/\b(?:any[-_\s]?rect|any[-_\s]?shape|qualquer|freeform|cross|plus)\b/.test(tokens)) {
+      return 'ANY_RECT';
+    }
+    if (/\b(?:vertical|tall|portrait|ret[aâ]ngulo\s+vertical)\b/.test(tokens)) {
+      return 'VERTICAL_RECT';
+    }
+    if (/\b(?:horizontal|wide|landscape|ret[aâ]ngulo\s+horizontal)\b/.test(tokens)) {
+      return 'HORIZONTAL_RECT';
+    }
+    if (/\b(?:square|quadrado)\b/.test(tokens)) {
+      return 'SQUARE';
+    }
+    return null;
+  }
+
+  private detectGeometricPatchBadge(
+    cell: HTMLElement,
+    win: Window | null,
+  ): { shape: PatchShapeType; colorHint?: string } | null {
+    // Inspect inner <svg> or inner colored shape badge div/span
+    const svg = cell.querySelector('svg');
+    if (svg && this.isWallElementVisible(svg as unknown as HTMLElement, win)) {
+      const svgHtml = svg.outerHTML.toLowerCase();
+      const rects = Array.from(svg.querySelectorAll('rect'));
+      const colorEl = svg.querySelector('[fill]:not([fill="none"]):not([fill="transparent"])');
+      const colorHint = colorEl?.getAttribute('fill') ?? undefined;
+
+      // Dashed stroke or two orthogonal crossing rects -> 'ANY_RECT' ("Qualquer formato" icon!)
+      const hasDashed =
+        svgHtml.includes('stroke-dasharray') && !/stroke-dasharray="\s*(?:0|none)\s*"/.test(svgHtml);
+      if (hasDashed || rects.length >= 2) {
+        if (rects.length >= 2) {
+          const dims = rects.map((r) => ({
+            w: Number.parseFloat(r.getAttribute('width') ?? '0'),
+            h: Number.parseFloat(r.getAttribute('height') ?? '0'),
+          }));
+          const hasWide = dims.some((d) => d.w > d.h * 1.1);
+          const hasTall = dims.some((d) => d.h > d.w * 1.1);
+          if (hasWide && hasTall) {
+            return { shape: 'ANY_RECT', ...(colorHint ? { colorHint } : {}) };
+          }
+        }
+        if (hasDashed) {
+          return { shape: 'ANY_RECT', ...(colorHint ? { colorHint } : {}) };
+        }
+      }
+
+      if (rects.length === 1) {
+        const w = Number.parseFloat(rects[0]!.getAttribute('width') ?? '0');
+        const h = Number.parseFloat(rects[0]!.getAttribute('height') ?? '0');
+        if (w > 0 && h > 0) {
+          return {
+            shape: this.classifyAspectRatio(w, h),
+            ...(colorHint ? { colorHint } : {}),
+          };
+        }
+      }
+
+      const sr = svg.getBoundingClientRect();
+      if (sr.width > 4 && sr.height > 4) {
+        return {
+          shape: this.classifyAspectRatio(sr.width, sr.height),
+          ...(colorHint ? { colorHint } : {}),
+        };
+      }
+    }
+
+    // Inspect inner HTML badge element (div/span styled as colored shape block)
+    const cellRect = cell.getBoundingClientRect();
+    const children = Array.from(cell.querySelectorAll<HTMLElement>('div, span'));
+    for (const child of children) {
+      if (!this.isWallElementVisible(child, win)) continue;
+      const st = win ? win.getComputedStyle(child) : null;
+      const bg = child.style.backgroundColor || st?.backgroundColor || '';
+      const hasColor =
+        Boolean(bg) &&
+        bg !== 'transparent' &&
+        bg !== 'rgba(0, 0, 0, 0)' &&
+        bg !== 'rgb(255, 255, 255)';
+      if (!hasColor) continue;
+
+      const borderStyle = child.style.borderStyle || st?.borderStyle || '';
+      if (borderStyle.includes('dashed')) {
+        return { shape: 'ANY_RECT', colorHint: bg };
+      }
+
+      const w =
+        Number.parseFloat(child.style.width) ||
+        child.getBoundingClientRect().width ||
+        Number.parseFloat(st?.width ?? '0');
+      const h =
+        Number.parseFloat(child.style.height) ||
+        child.getBoundingClientRect().height ||
+        Number.parseFloat(st?.height ?? '0');
+
+      if (w > 4 && h > 4) {
+        // Ignore full-bleed cell background fills unless smaller than the outer cell
+        if (cellRect.width > 10 && w >= cellRect.width * 0.96 && h >= cellRect.height * 0.96) {
+          continue;
+        }
+        return {
+          shape: this.classifyAspectRatio(w, h),
+          colorHint: bg,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private classifyAspectRatio(width: number, height: number): PatchShapeType {
+    const ratio = width / height;
+    if (ratio >= 1.16) return 'HORIZONTAL_RECT';
+    if (ratio <= 0.86) return 'VERTICAL_RECT';
+    return 'SQUARE';
   }
 
   private extractNonNoteText(root: HTMLElement): string {

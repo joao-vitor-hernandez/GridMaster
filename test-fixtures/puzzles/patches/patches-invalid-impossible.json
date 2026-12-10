@@ -1,0 +1,14 @@
+{
+  "id": "patches-invalid-impossible",
+  "description": "Unsolvable 3x3 Patches board where a SQUARE of area 4 at (0,0) would overlap another clue at (1,1)",
+  "expectValid": false,
+  "board": {
+    "kind": "patches",
+    "rows": 3,
+    "cols": 3,
+    "clues": [
+      { "id": 0, "row": 0, "col": 0, "shape": "SQUARE", "targetArea": 4 },
+      { "id": 1, "row": 1, "col": 1, "shape": "ANY_RECT", "targetArea": 5 }
+    ]
+  }
+}

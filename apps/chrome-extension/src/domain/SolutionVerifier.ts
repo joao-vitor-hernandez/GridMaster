@@ -2,10 +2,15 @@ import { InvalidSolutionDomainError } from './errors.js';
 import type {
   MiniSudokuBoard,
   MiniSudokuSolution,
+  PatchesBoard,
+  PatchesSolution,
   PuzzleBoard,
   PuzzleSolution,
   QueensBoard,
   QueensSolution,
+  SumbreakBoard,
+  SumbreakModifier,
+  SumbreakSolution,
   TangoBoard,
   TangoSolution,
   ZipBoard,
@@ -39,6 +44,12 @@ export class SolutionVerifier {
         return;
       case 'mini-sudoku':
         this.verifyMiniSudoku(board, solution as MiniSudokuSolution);
+        return;
+      case 'sumbreak':
+        this.verifySumbreak(board, solution as SumbreakSolution);
+        return;
+      case 'patches':
+        this.verifyPatches(board, solution as PatchesSolution);
         return;
     }
   }
@@ -388,6 +399,219 @@ export class SolutionVerifier {
             seen.add(val);
           }
         }
+      }
+    }
+  }
+
+  public verifySumbreak(board: SumbreakBoard, solution: SumbreakSolution): void {
+    const { rows, cols } = board;
+    if (rows <= 0 || cols <= 0 || board.grid.length !== rows) {
+      throw new InvalidSolutionDomainError('Invalid Sumbreak board dimensions.');
+    }
+
+    // Deep-clone board state for full step-by-step simulation
+    const simGrid: Array<Array<number | null>> = [];
+    for (let r = 0; r < rows; r++) {
+      const row = board.grid[r];
+      if (!row || row.length !== cols) {
+        throw new InvalidSolutionDomainError(`Sumbreak row ${r} length mismatch.`);
+      }
+      simGrid.push(row.map((v) => v ?? null));
+    }
+
+    const simMods = new Map<string, SumbreakModifier>();
+    for (const mod of board.modifiers ?? []) {
+      simMods.set(`${mod.row},${mod.col}`, mod);
+    }
+
+    for (let i = 0; i < solution.moves.length; i++) {
+      const mv = solution.moves[i]!;
+      const { from, to, resultingValue } = mv;
+
+      if (
+        from.row < 0 || from.row >= rows || from.col < 0 || from.col >= cols ||
+        to.row < 0 || to.row >= rows || to.col < 0 || to.col >= cols
+      ) {
+        throw new InvalidSolutionDomainError(`Sumbreak move ${i} out of bounds.`);
+      }
+      if (Math.abs(from.row - to.row) + Math.abs(from.col - to.col) !== 1) {
+        throw new InvalidSolutionDomainError(
+          `Sumbreak move ${i} from (${from.row},${from.col}) to (${to.row},${to.col}) is not orthogonally adjacent.`,
+        );
+      }
+
+      const fromVal = simGrid[from.row]![from.col];
+      if (fromVal === null || fromVal === undefined) {
+        throw new InvalidSolutionDomainError(
+          `Sumbreak move ${i} drags from empty/non-number cell (${from.row},${from.col}).`,
+        );
+      }
+
+      const toKey = `${to.row},${to.col}`;
+      const toVal = simGrid[to.row]![to.col];
+      const toMod = simMods.get(toKey);
+
+      let computedVal: number;
+      if (toVal !== null && toVal !== undefined) {
+        if (fromVal !== toVal) {
+          throw new InvalidSolutionDomainError(
+            `Sumbreak move ${i} merges unequal tiles ${fromVal} and ${toVal}.`,
+          );
+        }
+        computedVal = fromVal + toVal;
+      } else if (toMod) {
+        computedVal =
+          toMod.op === 'ADD' ? fromVal + toMod.amount : fromVal * toMod.amount;
+        simMods.delete(toKey);
+      } else {
+        throw new InvalidSolutionDomainError(
+          `Sumbreak move ${i} drags onto empty cell (${to.row},${to.col}).`,
+        );
+      }
+
+      if (computedVal !== resultingValue) {
+        throw new InvalidSolutionDomainError(
+          `Sumbreak move ${i} expected resultingValue ${computedVal}, got ${resultingValue}.`,
+        );
+      }
+
+      simGrid[from.row]![from.col] = null;
+      simGrid[to.row]![to.col] = computedVal;
+    }
+
+    if (simMods.size !== 0) {
+      throw new InvalidSolutionDomainError('Unconsumed modifiers remain on Sumbreak board.');
+    }
+
+    let remainingCount = 0;
+    let lastCoord = { row: -1, col: -1 };
+    let lastVal = -1;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const v = simGrid[r]![c];
+        if (v !== null && v !== undefined) {
+          remainingCount++;
+          lastCoord = { row: r, col: c };
+          lastVal = v;
+        }
+      }
+    }
+
+    if (remainingCount !== 1) {
+      throw new InvalidSolutionDomainError(
+        `Sumbreak must end with exact 1 tile remaining, got ${remainingCount}.`,
+      );
+    }
+    if (
+      lastCoord.row !== solution.finalCell.row ||
+      lastCoord.col !== solution.finalCell.col ||
+      lastVal !== solution.finalValue
+    ) {
+      throw new InvalidSolutionDomainError(
+        'Sumbreak finalCell or finalValue does not match simulated board outcome.',
+      );
+    }
+  }
+
+  public verifyPatches(board: PatchesBoard, solution: PatchesSolution): void {
+    const { rows, cols, clues } = board;
+    if (rows <= 0 || cols <= 0) {
+      throw new InvalidSolutionDomainError('Invalid Patches board dimensions.');
+    }
+    if (solution.patches.length !== clues.length) {
+      throw new InvalidSolutionDomainError(
+        `Expected ${clues.length} placed patches, got ${solution.patches.length}.`,
+      );
+    }
+
+    const clueById = new Map(clues.map((c) => [c.id, c]));
+    const seenClueIds = new Set<number>();
+    const coveredBy = new Int32Array(rows * cols).fill(-1);
+
+    for (const p of solution.patches) {
+      const clue = clueById.get(p.clueId);
+      if (!clue) {
+        throw new InvalidSolutionDomainError(`Unknown clueId ${p.clueId} in Patches solution.`);
+      }
+      if (seenClueIds.has(p.clueId)) {
+        throw new InvalidSolutionDomainError(`Duplicate patch for clueId ${p.clueId}.`);
+      }
+      seenClueIds.add(p.clueId);
+
+      if (
+        p.top < 0 || p.bottom >= rows || p.top > p.bottom ||
+        p.left < 0 || p.right >= cols || p.left > p.right
+      ) {
+        throw new InvalidSolutionDomainError(`Patch for clue ${p.clueId} has invalid bounds.`);
+      }
+
+      if (
+        clue.row < p.top ||
+        clue.row > p.bottom ||
+        clue.col < p.left ||
+        clue.col > p.right
+      ) {
+        throw new InvalidSolutionDomainError(
+          `Patch for clue ${p.clueId} does not enclose its seed clue at (${clue.row}, ${clue.col}).`,
+        );
+      }
+
+      const h = p.bottom - p.top + 1;
+      const w = p.right - p.left + 1;
+      const area = h * w;
+
+      if (clue.targetArea !== null && area !== clue.targetArea) {
+        throw new InvalidSolutionDomainError(
+          `Patch ${p.clueId} has area ${area}, expected ${clue.targetArea}.`,
+        );
+      }
+
+      if (clue.shape === 'SQUARE' && w !== h) {
+        throw new InvalidSolutionDomainError(
+          `Patch ${p.clueId} must be SQUARE, got ${w}x${h}.`,
+        );
+      }
+      if (clue.shape === 'VERTICAL_RECT' && !(h > w)) {
+        throw new InvalidSolutionDomainError(
+          `Patch ${p.clueId} must be VERTICAL_RECT (h > w), got w=${w}, h=${h}.`,
+        );
+      }
+      if (clue.shape === 'HORIZONTAL_RECT' && !(w > h)) {
+        throw new InvalidSolutionDomainError(
+          `Patch ${p.clueId} must be HORIZONTAL_RECT (w > h), got w=${w}, h=${h}.`,
+        );
+      }
+
+      // Mark cells and ensure zero overlap
+      for (let r = p.top; r <= p.bottom; r++) {
+        for (let c = p.left; c <= p.right; c++) {
+          const idx = r * cols + c;
+          if (coveredBy[idx] !== -1) {
+            throw new InvalidSolutionDomainError(
+              `Cell (${r}, ${c}) is overlapped by patches ${coveredBy[idx]} and ${p.clueId}.`,
+            );
+          }
+          coveredBy[idx] = p.clueId;
+        }
+      }
+    }
+
+    // Ensure 100% grid coverage and single-clue containment
+    for (let idx = 0; idx < rows * cols; idx++) {
+      if (coveredBy[idx] === -1) {
+        const r = Math.trunc(idx / cols);
+        const c = idx - r * cols;
+        throw new InvalidSolutionDomainError(`Cell (${r}, ${c}) was left uncovered.`);
+      }
+    }
+
+    for (const clue of clues) {
+      const ownerId = coveredBy[clue.row * cols + clue.col];
+      if (ownerId !== clue.id) {
+        throw new InvalidSolutionDomainError(
+          `Clue ${clue.id} was swallowed by foreign patch ${ownerId}.`,
+        );
       }
     }
   }
