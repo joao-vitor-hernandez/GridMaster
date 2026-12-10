@@ -502,13 +502,14 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
       (typeof MutationObserver !== 'undefined' ? MutationObserver : undefined);
 
     if (MutationObs) {
+      const observeRoot = container.parentElement ?? container;
       this.mutationObserver = new MutationObs((mutations) => {
         const hasGameDomChange = mutations.some((m) => !svg.contains(m.target));
         if (hasGameDomChange) {
           syncVisibility();
         }
       });
-      this.mutationObserver.observe(container, {
+      this.mutationObserver.observe(observeRoot, {
         subtree: true,
         childList: true,
         characterData: true,
@@ -540,8 +541,17 @@ export class SvgOverlayPresenterAdapter implements SolutionPresenterPort {
     fallbackH: number,
     coord: CellCoord,
   ): { x: number; y: number; size: number } {
+    const slot = located.slotCenters?.[coord.row]?.[coord.col];
+    if (slot) {
+      return {
+        x: slot.relX,
+        y: slot.relY,
+        size: slot.size,
+      };
+    }
+
     const cell = located.cells[coord.row]?.[coord.col];
-    if (cell) {
+    if (cell && cell.isConnected) {
       const r = cell.getBoundingClientRect();
       if (r.width > 1 && r.height > 1) {
         return {

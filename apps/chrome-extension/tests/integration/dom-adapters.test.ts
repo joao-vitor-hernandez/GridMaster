@@ -659,4 +659,113 @@ describe('DOM Adapters Integration — Extraction, SVG Overlay & Closed-Loop Aut
 
     await overlay.clearGuide();
   });
+
+  it('should extract 2048-style dual-layer Sumbreak boards with empty background slots, variable-diameter floating circles (1 < 2 < 4), and detached merged nodes', async () => {
+    const { board } = loadFixtureBoard<SumbreakBoard>(
+      'sumbreak/sumbreak-3x3-linkedin-print.json',
+    );
+    const dom = new JSDOM(
+      `<!DOCTYPE html><html><body>
+        <div class="board-wrapper">
+          <div class="bg-slots-grid"></div>
+          <div class="floating-circles-layer"></div>
+        </div>
+      </body></html>`,
+      { url: 'https://www.linkedin.com/games/sumbreak/' },
+    );
+    const doc = dom.window.document;
+    const wrapper = doc.querySelector<HTMLElement>('.board-wrapper')!;
+    const bgGrid = doc.querySelector<HTMLElement>('.bg-slots-grid')!;
+    const floatLayer = doc.querySelector<HTMLElement>('.floating-circles-layer')!;
+
+    const mockRect = (el: HTMLElement, left: number, top: number, w: number, h: number): void => {
+      el.getBoundingClientRect = () =>
+        ({
+          left,
+          top,
+          width: w,
+          height: h,
+          right: left + w,
+          bottom: top + h,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    };
+
+    mockRect(wrapper, 0, 0, 300, 300);
+    mockRect(bgGrid, 0, 0, 300, 300);
+    mockRect(floatLayer, 0, 0, 300, 300);
+
+    // Layer 1: 9 completely EMPTY uniform 100x100 background drop-zone slots
+    let idx = 0;
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const emptySlot = doc.createElement('div');
+        emptySlot.dataset['cellIdx'] = String(idx++);
+        mockRect(emptySlot, c * 100, r * 100, 100, 100);
+        bgGrid.appendChild(emptySlot);
+      }
+    }
+
+    // Layer 2: 9 sibling floating circles with DIFFERENT diameters (46px for 1, 62px for 2, 78px for 4)
+    const circleAt = new Map<string, HTMLElement>();
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const val = board.grid[r]![c]!;
+        const diameter = val === 1 ? 46 : val === 2 ? 62 : 78;
+        const cx = c * 100 + 50;
+        const cy = r * 100 + 50;
+
+        const circle = doc.createElement('div');
+        circle.className = '_floating_circle';
+        const label = doc.createElement('span');
+        label.textContent = String(val);
+        circle.appendChild(label);
+
+        mockRect(circle, cx - diameter / 2, cy - diameter / 2, diameter, diameter);
+        mockRect(label, cx - 10, cy - 10, 20, 20);
+        floatLayer.appendChild(circle);
+        circleAt.set(`${r},${c}`, circle);
+      }
+    }
+
+    const locator = new DomGridLocator();
+    const extractor = new DomBoardExtractorAdapter(doc, locator);
+    const overlay = new SvgOverlayPresenterAdapter(doc, locator, extractor);
+
+    const extracted = (await extractor.extractActiveBoard()) as SumbreakBoard;
+    expect(extracted.grid).toEqual(board.grid);
+
+    const plan = solveUseCase.solveBoard(extracted);
+    const sol = plan.solution as SumbreakSolution;
+    expect(sol.finalValue).toBe(16);
+
+    await overlay.presentGuide(extracted, plan);
+
+    const step1 = doc.querySelector<SVGGElement>(
+      '[data-guide-step="sumbreak"][data-step-index="1"]',
+    )!;
+    const step2 = doc.querySelector<SVGGElement>(
+      '[data-guide-step="sumbreak"][data-step-index="2"]',
+    )!;
+    expect(step1.dataset['active']).toBe('true');
+    expect(step2.style.display).toBe('none');
+
+    // Simulate real LinkedIn merge: `from` floating circle is REMOVED from DOM, `to` circle updates value
+    const mv1 = sol.moves[0]!;
+    circleAt.get(`${mv1.from.row},${mv1.from.col}`)!.remove();
+    circleAt.get(`${mv1.to.row},${mv1.to.col}`)!.querySelector('span')!.textContent = String(
+      mv1.resultingValue,
+    );
+
+    await vi.waitFor(() => {
+      expect(step1.dataset['completed']).toBe('true');
+      expect(step1.style.display).toBe('none');
+      expect(step2.dataset['active']).toBe('true');
+      expect(step2.style.display).toBe('');
+    });
+
+    await overlay.clearGuide();
+  });
 });

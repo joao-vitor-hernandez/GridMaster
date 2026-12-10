@@ -20,7 +20,11 @@ import type {
   ZipCheckpoint,
   ZipWall,
 } from '../../domain/types.js';
-import { DomGridLocator, type LocatedDomGrid } from './DomGridLocator.js';
+import {
+  DomGridLocator,
+  type LocatedDomGrid,
+  querySelectorAllDeep,
+} from './DomGridLocator.js';
 
 export type DetectedSumbreakCell =
   | { readonly kind: 'NUMBER'; readonly value: number }
@@ -953,30 +957,162 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
 
   public extractSumbreak(located: LocatedDomGrid): SumbreakBoard {
     const { rows, cols } = located;
-    const win = located.container.ownerDocument.defaultView;
-    const grid: Array<Array<number | null>> = [];
+    const doc = located.container.ownerDocument;
+    const win = doc.defaultView;
+    const grid: Array<Array<number | null>> = Array.from({ length: rows }, () =>
+      Array<number | null>(cols).fill(null),
+    );
     const modifiers: SumbreakModifier[] = [];
 
+    let foundCount = 0;
+
+    // Pass 1: Read directly from connected cell elements (covers single-layer & headless DOMs)
     for (let r = 0; r < rows; r++) {
-      const rowArr: Array<number | null> = [];
       for (let c = 0; c < cols; c++) {
         const cell = located.cells[r]![c]!;
+        if (!cell.isConnected && located.slotCenters) continue;
         const parsed = this.detectSumbreakCell(cell, win);
-        if (!parsed) {
-          rowArr.push(null);
-        } else if (parsed.kind === 'NUMBER') {
-          rowArr.push(parsed.value);
+        if (!parsed) continue;
+        foundCount++;
+        if (parsed.kind === 'NUMBER') {
+          grid[r]![c] = parsed.value;
         } else {
-          rowArr.push(null);
-          modifiers.push({
-            row: r,
-            col: c,
-            op: parsed.op,
-            amount: parsed.amount,
-          });
+          modifiers.push({ row: r, col: c, op: parsed.op, amount: parsed.amount });
         }
       }
-      grid.push(rowArr);
+    }
+
+    // Pass 2: 2D Spatial Overlay Scan (covers 2048-style dual-layer floating tiles & live detached merges!)
+    const containerRect = located.container.getBoundingClientRect();
+    if (containerRect.width > 10 && containerRect.height > 10) {
+      // Build viewport (cx, cy) slot targets from slotCenters or cell bounding rects
+      const slotTargets: Array<Array<{ x: number; y: number; size: number }>> = [];
+      let hasValidGeometry = true;
+
+      for (let r = 0; r < rows && hasValidGeometry; r++) {
+        const rowTargets: Array<{ x: number; y: number; size: number }> = [];
+        for (let c = 0; c < cols; c++) {
+          const sc = located.slotCenters?.[r]?.[c];
+          if (sc) {
+            rowTargets.push({
+              x: containerRect.left + sc.relX,
+              y: containerRect.top + sc.relY,
+              size: sc.size,
+            });
+          } else {
+            const cr = located.cells[r]![c]!.getBoundingClientRect();
+            if (cr.width <= 1 || cr.height <= 1) {
+              hasValidGeometry = false;
+              break;
+            }
+            rowTargets.push({
+              x: cr.left + cr.width / 2,
+              y: cr.top + cr.height / 2,
+              size: Math.max(cr.width, cr.height),
+            });
+          }
+        }
+        slotTargets.push(rowTargets);
+      }
+
+      if (hasValidGeometry && (foundCount === 0 || Boolean(located.slotCenters))) {
+        // Reset and populate authoritatively from live spatial positions!
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            grid[r]![c] = null;
+          }
+        }
+        modifiers.length = 0;
+
+        const searchRoot =
+          located.container.parentElement?.parentElement ??
+          located.container.parentElement ??
+          located.container;
+        const pad = 28;
+        const allEls = querySelectorAllDeep<HTMLElement>(searchRoot, '*');
+        const matchedDist = Array.from({ length: rows }, () =>
+          Array<number>(cols).fill(Infinity),
+        );
+
+        for (const el of allEls) {
+          if (
+            el.id === 'gridmaster-solution-overlay' ||
+            el.closest('#gridmaster-solution-overlay')
+          ) {
+            continue;
+          }
+          if (!this.isWallElementVisible(el, win)) continue;
+          if (el.childElementCount > 2) continue;
+
+          const er = el.getBoundingClientRect();
+          if (er.width < 6 || er.height < 6 || er.width > 190 || er.height > 190) {
+            continue;
+          }
+          const ex = er.left + er.width / 2;
+          const ey = er.top + er.height / 2;
+          if (
+            ex < containerRect.left - pad ||
+            ex > containerRect.right + pad ||
+            ey < containerRect.top - pad ||
+            ey > containerRect.bottom + pad
+          ) {
+            continue;
+          }
+
+          const token = this.detectLeafSumbreakToken(el);
+          if (!token) continue;
+
+          // Snap to nearest (r, c) slot center
+          let bestR = -1;
+          let bestC = -1;
+          let bestD = Infinity;
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const st = slotTargets[r]![c]!;
+              const maxSnap = Math.max(24, st.size * 0.65);
+              const d = Math.hypot(ex - st.x, ey - st.y);
+              if (d <= maxSnap && d < bestD) {
+                bestD = d;
+                bestR = r;
+                bestC = c;
+              }
+            }
+          }
+
+          if (bestR !== -1 && bestC !== -1 && bestD < matchedDist[bestR]![bestC]!) {
+            matchedDist[bestR]![bestC] = bestD;
+            if (token.kind === 'NUMBER') {
+              grid[bestR]![bestC] = token.value;
+            } else {
+              grid[bestR]![bestC] = null;
+              const existingModIdx = modifiers.findIndex(
+                (m) => m.row === bestR && m.col === bestC,
+              );
+              if (existingModIdx !== -1) modifiers.splice(existingModIdx, 1);
+              modifiers.push({
+                row: bestR,
+                col: bestC,
+                op: token.op,
+                amount: token.amount,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const hasAnyNumber = grid.some((row) => row.some((v) => v !== null));
+    if (!hasAnyNumber) {
+      const root = located.container.parentElement ?? located.container;
+      const tags = Array.from(
+        new Set(Array.from(root.querySelectorAll('*')).map((e) => e.tagName.toLowerCase())),
+      )
+        .slice(0, 10)
+        .join(',');
+      const sampleCell = (located.cells[0]?.[0]?.outerHTML ?? '').slice(0, 140);
+      throw new InvalidBoardError(
+        `Nenhuma peça numerada lida no Sumbreak (${rows}x${cols}, tags=[${tags}], sample=${sampleCell}).`,
+      );
     }
 
     return {
@@ -996,48 +1132,86 @@ export class DomBoardExtractorAdapter implements BoardExtractorPort {
       return null;
     }
 
-    // Check explicit data attributes first
-    if (cell.dataset['modifier']) {
-      const mod = this.parseSumbreakToken(cell.dataset['modifier']);
-      if (mod) return mod;
-    }
-    if (cell.dataset['value'] !== undefined) {
-      const parsed = this.parseSumbreakToken(cell.dataset['value']);
-      return parsed;
+    // 1. Check explicit dataset attributes on cell & descendants (including Shadow DOM)
+    const subtree = [cell, ...querySelectorAllDeep<HTMLElement>(cell, '*')];
+    for (const el of subtree) {
+      if (!this.isWallElementVisible(el, win)) continue;
+      const direct = this.detectLeafSumbreakToken(el);
+      if (direct) return direct;
     }
 
-    // Read visible text ONLY from visible child nodes (so merged tiles hidden with opacity:0/display:none return null!)
+    // 2. Concatenated visible text fallback (excluding screen-reader-only nodes)
     const visibleText = this.extractVisibleText(cell, win).trim();
     if (visibleText) {
       const parsed = this.parseSumbreakToken(visibleText);
       if (parsed) return parsed;
     }
 
-    const aria = cell.getAttribute('aria-label');
-    if (aria) {
-      const stripped = aria.replace(
-        /\b(?:row|linha|col|column|coluna|cell|célula|celula)\s*[:#-]?\s*\d+/gi,
-        ' ',
-      );
-      if (!/\b(?:empty|vazi[oa]|blank)\b/i.test(stripped)) {
-        const modMatch = /([+×x*]\s*\d+)/i.exec(stripped);
-        if (modMatch?.[1]) {
-          const parsedMod = this.parseSumbreakToken(modMatch[1]);
-          if (parsedMod) return parsedMod;
-        }
-        const numMatch = stripped.match(/\b([1-9]\d*)\b/g);
-        if (numMatch && numMatch.length === 1) {
-          return { kind: 'NUMBER', value: Number.parseInt(numMatch[0]!, 10) };
-        }
-      }
+    // 3. Check aria-label / title across cell & descendants
+    for (const el of subtree) {
+      const aria = el.getAttribute('aria-label') ?? el.getAttribute('title');
+      if (!aria) continue;
+      const parsedAria = this.parseSumbreakAria(aria);
+      if (parsedAria) return parsedAria;
     }
 
     return null;
   }
 
+  private detectLeafSumbreakToken(el: HTMLElement): DetectedSumbreakCell {
+    const rawAttr =
+      el.dataset['modifier'] ??
+      el.dataset['value'] ??
+      el.dataset['val'] ??
+      el.dataset['number'] ??
+      el.dataset['num'] ??
+      el.dataset['tile'] ??
+      el.dataset['tileValue'];
+    if (rawAttr !== undefined) {
+      const parsed = this.parseSumbreakToken(rawAttr);
+      if (parsed) return parsed;
+    }
+
+    if (el.childElementCount === 0 && !el.shadowRoot) {
+      const txt = (el.textContent ?? '').trim();
+      if (txt) {
+        return this.parseSumbreakToken(txt);
+      }
+    }
+    return null;
+  }
+
+  private parseSumbreakAria(aria: string): DetectedSumbreakCell {
+    const stripped = aria.replace(
+      /\b(?:row|linha|col|column|coluna|cell|célula|celula|pos|position|posição|index|idx)\s*[:#-]?\s*\d+(?:\s*[,x/]\s*\d+)?/gi,
+      ' ',
+    );
+    if (/\b(?:empty|vazi[oa]|blank)\b/i.test(stripped)) return null;
+
+    const modMatch = /([+×x*]\s*\d+)/i.exec(stripped);
+    if (modMatch?.[1]) {
+      const parsedMod = this.parseSumbreakToken(modMatch[1]);
+      if (parsedMod) return parsedMod;
+    }
+    const numMatch = stripped.match(/\b([1-9]\d*)\b/g);
+    if (numMatch && numMatch.length >= 1) {
+      return { kind: 'NUMBER', value: Number.parseInt(numMatch[0]!, 10) };
+    }
+    return null;
+  }
+
   private extractVisibleText(el: HTMLElement, win: Window | null): string {
     if (!this.isWallElementVisible(el, win)) return '';
+    const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+    if (cls.includes('sr-only') || cls.includes('visually-hidden')) return '';
+
     let acc = '';
+    if (el.shadowRoot) {
+      for (const node of Array.from(el.shadowRoot.childNodes)) {
+        if (node.nodeType === 3) acc += node.textContent ?? '';
+        else if (node.nodeType === 1) acc += this.extractVisibleText(node as HTMLElement, win);
+      }
+    }
     for (const node of Array.from(el.childNodes)) {
       if (node.nodeType === 3) {
         acc += node.textContent ?? '';

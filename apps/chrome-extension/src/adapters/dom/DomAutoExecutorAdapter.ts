@@ -225,6 +225,46 @@ export class DomAutoExecutorAdapter implements SolutionExecutorPort {
     durationMs: number,
     signal?: AbortSignal,
   ): Promise<void> {
+    const doc = located.container.ownerDocument;
+    const containerRect = located.container.getBoundingClientRect();
+    const fromSlot = located.slotCenters?.[from.row]?.[from.col];
+    const toSlot = located.slotCenters?.[to.row]?.[to.col];
+
+    if (fromSlot && toSlot && containerRect.width > 10) {
+      const fx = Math.round(containerRect.left + fromSlot.relX);
+      const fy = Math.round(containerRect.top + fromSlot.relY);
+      const tx = Math.round(containerRect.left + toSlot.relX);
+      const ty = Math.round(containerRect.top + toSlot.relY);
+
+      const startEl =
+        (doc.elementFromPoint?.(fx, fy) as HTMLElement | null) ??
+        located.cells[from.row]?.[from.col] ??
+        located.container;
+      const endEl =
+        (doc.elementFromPoint?.(tx, ty) as HTMLElement | null) ??
+        located.cells[to.row]?.[to.col] ??
+        located.container;
+
+      this.dispatchPointer(startEl, 'pointerdown', fx, fy, 1);
+      this.dispatchMouse(startEl, 'mousedown', fx, fy, 1);
+
+      const steps = 4;
+      const stepWait = Math.max(0, Math.round(durationMs / steps));
+      for (let i = 1; i <= steps; i++) {
+        signal?.throwIfAborted();
+        if (stepWait > 0) await this.sleepFn(stepWait, signal);
+        const ix = Math.round(fx + ((tx - fx) * i) / steps);
+        const iy = Math.round(fy + ((ty - fy) * i) / steps);
+        const target = i === steps ? endEl : startEl;
+        this.dispatchPointer(target, 'pointermove', ix, iy, 1);
+        this.dispatchMouse(target, 'mousemove', ix, iy, 1);
+      }
+
+      this.dispatchPointer(endEl, 'pointerup', tx, ty, 0);
+      this.dispatchMouse(endEl, 'mouseup', tx, ty, 0);
+      return;
+    }
+
     const fromCell = located.cells[from.row]?.[from.col];
     const toCell = located.cells[to.row]?.[to.col];
     if (!fromCell || !toCell) return;

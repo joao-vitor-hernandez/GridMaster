@@ -1,12 +1,22 @@
 import type { PuzzleType } from '../../domain/types.js';
 
+export interface GridSlotCenter {
+  /** Center X relative to container's left edge */
+  readonly relX: number;
+  /** Center Y relative to container's top edge */
+  readonly relY: number;
+  readonly size: number;
+}
+
 export interface LocatedDomGrid {
   readonly puzzleType: PuzzleType;
   readonly container: HTMLElement;
   readonly rows: number;
   readonly cols: number;
-  /** Row-major [row][col] matrix of cell HTMLElements */
+  /** Row-major [row][col] matrix of cell HTMLElements (may contain placeholder elements for empty Sumbreak slots) */
   readonly cells: ReadonlyArray<ReadonlyArray<HTMLElement>>;
+  /** Optional precomputed [row][col] geometric slot centers relative to `container` */
+  readonly slotCenters?: ReadonlyArray<ReadonlyArray<GridSlotCenter>>;
 }
 
 interface CandidateSelectorSpec {
@@ -259,6 +269,12 @@ export class DomGridLocator {
   private locateInDocument(doc: Document, parentUrlHint = ''): LocatedDomGrid | null {
     const contextHint = this.detectTypeFromContext(doc, parentUrlHint);
 
+    // Tier 0: Dedicated Sumbreak variable-diameter circle / dual-layer detector when on Sumbreak
+    if (contextHint === 'sumbreak') {
+      const sb = this.locateSumbreakByNumberedTiles(doc);
+      if (sb) return sb;
+    }
+
     // Tier 1: Specific game container selectors (prioritizing URL/context hint)
     const orderedSpecs = contextHint
       ? [
@@ -321,7 +337,277 @@ export class DomGridLocator {
     const geometric = this.locateByCssGridOrGeometry(doc, contextHint);
     if (geometric) return geometric;
 
+    // Tier 4: Fallback variable-diameter numbered tile clustering (e.g. Sumbreak in generic frame)
+    const sbFallback = this.locateSumbreakByNumberedTiles(doc);
+    if (sbFallback) return sbFallback;
+
     return null;
+  }
+
+  /**
+   * Locates a Sumbreak board by clustering visible numbered/modifier tiles by their
+   * geometric (cx, cy) centers — supporting variable circle diameters (1 < 2 < 4 < 8),
+   * dual-layer 2048-style floating tiles, and mid-game sparse boards with empty gaps.
+   */
+  private locateSumbreakByNumberedTiles(doc: Document): LocatedDomGrid | null {
+    const win = doc.defaultView;
+    const allEls = querySelectorAllDeep<HTMLElement>(doc, '*');
+
+    // 1. Collect candidate tile elements carrying pure integer or +N/xN modifier tokens
+    const tokenEls: HTMLElement[] = [];
+    for (const el of allEls) {
+      if (el.id === 'gridmaster-solution-overlay' || el.closest('#gridmaster-solution-overlay')) {
+        continue;
+      }
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'script' || tag === 'style' || tag === 'button' && /desfazer|dica|undo|hint/i.test(el.textContent ?? '')) {
+        continue;
+      }
+      if (!this.isVisiblyRendered(el, win)) continue;
+
+      const token = this.readDirectSumbreakToken(el);
+      if (!token) continue;
+
+      tokenEls.push(el);
+    }
+
+    if (tokenEls.length < 2) return null;
+
+    // Keep outermost tile element when an inner <span> sits inside a circular tile <div>
+    const tileEls = this.deduplicateNestedTileElements(tokenEls, win);
+    if (tileEls.length < 2) return null;
+
+    // Case A: Headless / zero-rect DOM (e.g. JSDOM tests) -> use explicit container/data attributes
+    const sampleRect = tileEls[0]!.getBoundingClientRect();
+    if (sampleRect.width <= 1 || sampleRect.height <= 1) {
+      return null; // Handled by Tier 1 / Tier 2 selector strategies
+    }
+
+    // Filter to board-tile sized elements (14px .. 180px, roughly circular/square aspect)
+    const geometricTiles = tileEls.filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width < 14 || r.height < 14 || r.width > 180 || r.height > 180) return false;
+      const aspect = r.width / r.height;
+      return aspect >= 0.7 && aspect <= 1.42;
+    });
+
+    if (geometricTiles.length < 2) return null;
+
+    // Group by lowest common board container that holds the majority of geometric tiles
+    const container = this.findLowestCommonAncestor(geometricTiles);
+    if (!container) return null;
+
+    const boardTiles = geometricTiles.filter((el) => container.contains(el));
+    if (boardTiles.length < 2) return null;
+
+    // Cluster tile centers (cx, cy) into distinct rows and columns (immune to circle diameter differences!)
+    const medianSize = this.computeMedianSize(boardTiles);
+    const tol = Math.max(12, medianSize * 0.42);
+
+    const rawCenters = boardTiles.map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        el,
+        cx: r.left + r.width / 2,
+        cy: r.top + r.height / 2,
+        size: Math.max(r.width, r.height),
+      };
+    });
+
+    const rowAxis = this.buildRegularAxis(rawCenters.map((c) => c.cy), tol);
+    const colAxis = this.buildRegularAxis(rawCenters.map((c) => c.cx), tol);
+
+    const rows = rowAxis.length;
+    const cols = colAxis.length;
+    if (rows < 1 || cols < 1 || rows * cols < 2 || rows * cols > 64) return null;
+    if (rows === 1 && cols === 1) return null;
+
+    const containerRect = container.getBoundingClientRect();
+    const placeholder = doc.createElement('div');
+    placeholder.dataset['empty'] = 'true';
+
+    const cells: HTMLElement[][] = Array.from({ length: rows }, () =>
+      Array<HTMLElement>(cols).fill(placeholder),
+    );
+    const slotCenters: GridSlotCenter[][] = [];
+
+    for (let r = 0; r < rows; r++) {
+      const centerRow: GridSlotCenter[] = [];
+      for (let c = 0; c < cols; c++) {
+        centerRow.push({
+          relX: colAxis[c]! - containerRect.left,
+          relY: rowAxis[r]! - containerRect.top,
+          size: medianSize,
+        });
+      }
+      slotCenters.push(centerRow);
+    }
+
+    for (const item of rawCenters) {
+      const ri = this.nearestAxisIndex(rowAxis, item.cy, tol * 1.15);
+      const ci = this.nearestAxisIndex(colAxis, item.cx, tol * 1.15);
+      if (ri !== -1 && ci !== -1) {
+        cells[ri]![ci] = item.el;
+      }
+    }
+
+    return {
+      puzzleType: 'sumbreak',
+      container,
+      rows,
+      cols,
+      cells,
+      slotCenters,
+    };
+  }
+
+  private readDirectSumbreakToken(el: HTMLElement): string | null {
+    const dv =
+      el.dataset['value'] ??
+      el.dataset['val'] ??
+      el.dataset['number'] ??
+      el.dataset['tileValue'] ??
+      el.dataset['modifier'];
+    if (dv && /^(?:\+\d+|[×x*]\d+|[1-9]\d*)$/i.test(dv.trim())) {
+      return dv.trim();
+    }
+
+    // Only accept elements with <= 2 child elements whose direct/leaf text is a clean token
+    if (el.childElementCount <= 2) {
+      const txt = (el.textContent ?? '').trim().replace(/\s+/g, '');
+      if (/^(?:\+\d+|[×x*]\d+|[1-9]\d*)$/i.test(txt)) {
+        return txt;
+      }
+    }
+    return null;
+  }
+
+  private deduplicateNestedTileElements(
+    elements: HTMLElement[],
+    win: Window | null,
+  ): HTMLElement[] {
+    const set = new Set(elements);
+    // Prefer circular/tile wrapper parent over inner text <span> if parent only wraps that single token
+    const promoted = elements.map((el) => {
+      let cur = el;
+      for (let d = 0; d < 2; d++) {
+        const p = cur.parentElement;
+        if (!p) break;
+        const pTxt = (p.textContent ?? '').trim().replace(/\s+/g, '');
+        const cTxt = (cur.textContent ?? '').trim().replace(/\s+/g, '');
+        if (pTxt === cTxt && p.childElementCount <= 2 && this.isVisiblyRendered(p, win)) {
+          const pr = p.getBoundingClientRect();
+          if (pr.width >= 14 && pr.width <= 180 && pr.height >= 14 && pr.height <= 180) {
+            cur = p;
+            continue;
+          }
+        }
+        break;
+      }
+      return cur;
+    });
+
+    const unique = Array.from(new Set(promoted));
+    return unique.filter(
+      (el) => !unique.some((other) => other !== el && other.contains(el) && set.has(other)),
+    );
+  }
+
+  private findLowestCommonAncestor(els: HTMLElement[]): HTMLElement | null {
+    if (els.length === 0) return null;
+    let cur: HTMLElement | null = els[0]!.parentElement;
+    while (cur) {
+      if (els.every((e) => cur!.contains(e))) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  private computeMedianSize(els: HTMLElement[]): number {
+    const sizes = els
+      .map((e) => {
+        const r = e.getBoundingClientRect();
+        return (r.width + r.height) / 2;
+      })
+      .sort((a, b) => a - b);
+    return sizes[Math.floor(sizes.length / 2)] ?? 56;
+  }
+
+  /**
+   * Clusters 1D coordinates and interpolates any missing intermediate grid tracks
+   * when an entire row or column is temporarily empty mid-game.
+   */
+  private buildRegularAxis(coords: number[], tol: number): number[] {
+    const clusters: number[][] = [];
+    const sorted = [...coords].sort((a, b) => a - b);
+    for (const v of sorted) {
+      const last = clusters[clusters.length - 1];
+      if (!last) {
+        clusters.push([v]);
+      } else {
+        const mean = last.reduce((a, b) => a + b, 0) / last.length;
+        if (Math.abs(v - mean) <= tol) {
+          last.push(v);
+        } else {
+          clusters.push([v]);
+        }
+      }
+    }
+
+    const centers = clusters.map((c) => c.reduce((a, b) => a + b, 0) / c.length);
+    if (centers.length < 2) return centers;
+
+    // Estimate fundamental grid pitch (minimum adjacent center-to-center distance)
+    let minStep = Infinity;
+    for (let i = 1; i < centers.length; i++) {
+      const diff = centers[i]! - centers[i - 1]!;
+      if (diff < minStep) minStep = diff;
+    }
+
+    if (!Number.isFinite(minStep) || minStep <= tol) return centers;
+
+    const fullAxis: number[] = [centers[0]!];
+    for (let i = 1; i < centers.length; i++) {
+      const prev = centers[i - 1]!;
+      const curr = centers[i]!;
+      const ratio = Math.round((curr - prev) / minStep);
+      if (ratio >= 2 && ratio <= 4 && Math.abs(curr - prev - ratio * minStep) <= tol * 0.8) {
+        for (let s = 1; s < ratio; s++) {
+          fullAxis.push(prev + s * ((curr - prev) / ratio));
+        }
+      }
+      fullAxis.push(curr);
+    }
+    return fullAxis;
+  }
+
+  private nearestAxisIndex(axis: number[], coord: number, maxDist: number): number {
+    let bestIdx = -1;
+    let bestDist = maxDist;
+    for (let i = 0; i < axis.length; i++) {
+      const d = Math.abs(axis[i]! - coord);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  private isVisiblyRendered(el: HTMLElement, win: Window | null): boolean {
+    if (el.hidden) return false;
+    if (el.style?.display === 'none' || el.style?.visibility === 'hidden' || el.style?.opacity === '0') {
+      return false;
+    }
+    if (win) {
+      const st = win.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const op = Number.parseFloat(st.opacity);
+      if (!Number.isNaN(op) && op <= 0.05) return false;
+    }
+    return true;
   }
 
   private groupCellsByBoardContainer(
