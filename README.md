@@ -24,7 +24,9 @@ O aplicativo Android (`apps/android-app/`) concluiu a **Fase 4** e encontra-se *
 ## Documentação Principal
 
 * [Arquitetura de Software (`ARCHITECTURE.md`)](./ARCHITECTURE.md) — Camadas de Domínio, Portas & Adaptadores, algoritmos por jogo, estrutura do monorepo e pirâmide de testes.
-* [Roadmap do Projeto (`ROADMAP.md`)](./ROADMAP.md) — Planejamento faseado do MVP até a publicação na Play Store e Chrome Web Store.
+* [Roadmap do Projeto (`ROADMAP.md`)](./ROADMAP.md) — Planejamento faseado da fundação até a preparação para Play Store e Chrome Web Store.
+* [Política de Privacidade — LGPD (`PRIVACY_POLICY.md`)](./PRIVACY_POLICY.md) — Conformidade com a Lei nº 13.709/2018 e requisitos Google.
+* [Guia de Publicação Google Play (`PLAYSTORE.md`)](./PLAYSTORE.md) & [Chrome Web Store (`CHROMEWEBSTORE.md`)](./CHROMEWEBSTORE.md).
 * **Registros de Decisão de Arquitetura (ADRs):**
   * [ADR-001: Monorepo com Clean/Hexagonal Architecture e Fixtures Compartilhadas](./docsAntigravity/adrs/ADR-001-monorepo-clean-hexagonal-architecture.md)
   * [ADR-002: Dual-Flavor Execution (.apk Dev vs. Play Store Overlay Compliance)](./docsAntigravity/adrs/ADR-002-dual-flavor-execution-and-store-compliance.md)

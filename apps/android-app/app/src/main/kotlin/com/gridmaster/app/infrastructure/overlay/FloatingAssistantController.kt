@@ -248,10 +248,13 @@ class FloatingAssistantController(
             }.onSuccess { (extracted, plan) ->
                 activePuzzleType = plan.puzzleType
                 val mode = AssistantPreferences.getExecutionMode(context)
+                val autoReady = FlavorServices.isAutoExecuteReady(context)
                 val canAuto = mode == ExecutionMode.AUTO_EXECUTE &&
                     FlavorServices.isAutoExecuteSupported &&
-                    FlavorServices.isAutoExecuteReady(context) &&
+                    autoReady &&
                     plan.puzzleType != PuzzleType.MINI_SUDOKU
+
+                android.util.Log.i("GridMaster", "Dispatching ${plan.puzzleType}: mode=$mode, autoReady=$autoReady, canAuto=$canAuto")
 
                 if (canAuto) {
                     overlayPresenter.clearGuide()
@@ -265,10 +268,22 @@ class FloatingAssistantController(
                         FlavorServices.createExecutorPort().execute(extracted, plan, schedule)
                     }.onSuccess {
                         setPillState("${plan.puzzleType.displayLabel()} ✓", showSecondary = false)
-                    }.onFailure {
+                    }.onFailure { err ->
+                        android.util.Log.w("GridMaster", "Auto-execute failed: ${err.message}", err)
                         presentVisualFallback(extracted, plan)
                     }
                 } else {
+                    if (mode == ExecutionMode.AUTO_EXECUTE &&
+                        FlavorServices.isAutoExecuteSupported &&
+                        !autoReady &&
+                        plan.puzzleType != PuzzleType.MINI_SUDOKU
+                    ) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Acessibilidade desconectada — reative nas configurações para Auto-Resolver.",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
                     presentVisualFallback(extracted, plan)
                 }
             }

@@ -173,7 +173,10 @@ class VisionBoardExtractorAdapter(
             }
         }
 
-        if (bestMinX == -1 || bestCols == -1) return null
+        if (bestMinX == -1 || bestCols == -1) {
+            logDebug("detectByGridlineProjection: no X match (leftPeaks=$leftPeaks, rightPeaks=$rightPeaks)")
+            return null
+        }
         val minX = bestMinX
         val maxX = bestMaxX
         val boxW = maxX - minX + 1
@@ -222,7 +225,10 @@ class VisionBoardExtractorAdapter(
             }
         }
 
-        if (bestTop == -1) return null
+        if (bestTop == -1) {
+            logDebug("detectByGridlineProjection: no Y match (minX=$minX, maxX=$maxX, cols=$cols, expectedH=$expectedH)")
+            return null
+        }
         return ScreenGridGeometry(
             leftPx = minX,
             topPx = bestTop,
@@ -400,7 +406,21 @@ class VisionBoardExtractorAdapter(
             }
         }
 
-        // 3. Patches check: colored inner shape badges smaller than full cells
+        // 3. Zip check (before Patches so Zip's dark 1..K circles & pixel-art cells aren't mistaken for Patches clues)
+        val zipBoard = runCatching { extractZip(frame, geo) }.getOrNull()
+        if (zipBoard != null && zipBoard.checkpoints.size >= 2) {
+            val nums = zipBoard.checkpoints.map { it.number }.sorted()
+            if (nums.first() == 1 && nums == (1..nums.size).toList() &&
+                (zipBoard.walls.isNotEmpty() ||
+                    geo.rows != 6 ||
+                    nums.last() > 6 ||
+                    hasFilledBadgeInCell(frame, geo, zipBoard.checkpoints.first().row, zipBoard.checkpoints.first().col))
+            ) {
+                return PuzzleType.ZIP
+            }
+        }
+
+        // 4. Patches check: colored inner shape badges smaller than full cells
         val patchCandidate = runCatching { extractPatches(frame, geo) }.getOrNull()
         if (patchCandidate != null && patchCandidate.clues.size >= 2 &&
             patchCandidate.clues.any { it.shape != PatchShapeType.ANY_RECT || it.targetArea == null }
@@ -408,7 +428,7 @@ class VisionBoardExtractorAdapter(
             return PuzzleType.PATCHES
         }
 
-        // 4. Tango fallback (boards with Sun/Moon symbols and no connectors)
+        // 5. Tango fallback (boards with Sun/Moon symbols and no connectors)
         if (geo.rows == geo.cols && geo.rows % 2 == 0) {
             val tangoCandidate = runCatching { extractTango(frame, geo) }.getOrNull()
             if (tangoCandidate != null && tangoCandidate.grid.flatten().count { it != null } >= 2) {
@@ -416,17 +436,6 @@ class VisionBoardExtractorAdapter(
                 if (sudokuDigits < 4) {
                     return PuzzleType.TANGO
                 }
-            }
-        }
-
-        // 4. Zip vs Mini Sudoku
-        val zipBoard = runCatching { extractZip(frame, geo) }.getOrNull()
-        if (zipBoard != null && zipBoard.checkpoints.size >= 2) {
-            val nums = zipBoard.checkpoints.map { it.number }.sorted()
-            if (nums.first() == 1 && nums == (1..nums.size).toList() &&
-                (zipBoard.walls.isNotEmpty() || geo.rows != 6 || nums.last() > 6)
-            ) {
-                return PuzzleType.ZIP
             }
         }
 
@@ -714,20 +723,38 @@ class VisionBoardExtractorAdapter(
 
         for (r in 0 until rows) {
             for (c in 0 until cols - 1) {
-                val bg = sampleCellRingColor(frame, geo, r, c)
+                val bgLeft = sampleCellRingColor(frame, geo, r, c)
+                val bgRight = sampleCellRingColor(frame, geo, r, c + 1)
                 val bx = (geo.leftPx + (c + 1) * cellW).roundToInt()
                 val cy = (geo.topPx + (r + 0.5) * cellH).roundToInt()
-                val t = measurePerpendicularBarrierThickness(frame, bx, cy, horizontalScan = true, bg = bg, maxHalf = max(6, (cellW * 0.16).toInt()))
+                val t = measurePerpendicularBarrierThickness(
+                    frame = frame,
+                    cx = bx,
+                    cy = cy,
+                    horizontalScan = true,
+                    bgA = bgLeft,
+                    bgB = bgRight,
+                    maxHalf = max(6, (cellW * 0.14).toInt()),
+                )
                 vThickness[r][c] = t
                 allSamples.add(t)
             }
         }
         for (r in 0 until rows - 1) {
             for (c in 0 until cols) {
-                val bg = sampleCellRingColor(frame, geo, r, c)
+                val bgTop = sampleCellRingColor(frame, geo, r, c)
+                val bgBottom = sampleCellRingColor(frame, geo, r + 1, c)
                 val cx = (geo.leftPx + (c + 0.5) * cellW).roundToInt()
                 val by = (geo.topPx + (r + 1) * cellH).roundToInt()
-                val t = measurePerpendicularBarrierThickness(frame, cx, by, horizontalScan = false, bg = bg, maxHalf = max(6, (cellH * 0.16).toInt()))
+                val t = measurePerpendicularBarrierThickness(
+                    frame = frame,
+                    cx = cx,
+                    cy = by,
+                    horizontalScan = false,
+                    bgA = bgTop,
+                    bgB = bgBottom,
+                    maxHalf = max(6, (cellH * 0.14).toInt()),
+                )
                 hThickness[r][c] = t
                 allSamples.add(t)
             }
@@ -753,30 +780,58 @@ class VisionBoardExtractorAdapter(
             }
         }
 
+        logDebug("extractZip: ${rows}x${cols}, cps=${checkpoints.map { "${it.number}@(${it.row},${it.col})" }}, walls=${walls.map { "(${it.r1},${it.c1})-(${it.r2},${it.c2})" }}")
         return ZipBoard(rows = rows, cols = cols, checkpoints = checkpoints, walls = walls)
     }
 
+    /**
+     * Measures the thickness of an explicit wall barrier centered on the border between two cells.
+     * Requires barrier pixels to contrast with BOTH adjacent cell backgrounds ([bgA] and [bgB]),
+     * so colored pixel-art cells or checkpoint-1 highlight cells never trigger phantom walls!
+     */
     private fun measurePerpendicularBarrierThickness(
         frame: PixelBuffer,
         cx: Int,
         cy: Int,
         horizontalScan: Boolean,
-        bg: Int,
+        bgA: Int,
+        bgB: Int,
         maxHalf: Int,
     ): Int {
         var run = 0
         var bestRun = 0
+        var runCrossesCenter = false
         for (d in -maxHalf..maxHalf) {
             val px = (if (horizontalScan) cx + d else cx).coerceIn(0, frame.width - 1)
             val py = (if (horizontalScan) cy else cy + d).coerceIn(0, frame.height - 1)
-            if (PixelBuffer.manhattanRgb(frame.argb(px, py), bg) >= 48) {
+            val col = frame.argb(px, py)
+            if (PixelBuffer.manhattanRgb(col, bgA) >= 55 &&
+                PixelBuffer.manhattanRgb(col, bgB) >= 55
+            ) {
                 run++
-                if (run > bestRun) bestRun = run
+                if (abs(d) <= 2) runCrossesCenter = true
+                if (runCrossesCenter && run > bestRun) bestRun = run
             } else {
                 run = 0
+                runCrossesCenter = false
             }
         }
-        return bestRun
+        // Reject runs that span the entire probe window (not a localized border line)
+        return if (bestRun >= maxHalf * 2) 0 else bestRun
+    }
+
+    private fun hasFilledBadgeInCell(
+        frame: PixelBuffer,
+        geo: ScreenGridGeometry,
+        row: Int,
+        col: Int,
+    ): Boolean {
+        val cellW = geo.widthPx.toDouble() / geo.cols
+        val cellH = geo.heightPx.toDouble() / geo.rows
+        val cornerBg = sampleCellRingColor(frame, geo, row, col)
+        val probeX = (geo.leftPx + (col + 0.50) * cellW).roundToInt().coerceIn(0, frame.width - 1)
+        val probeY = (geo.topPx + (row + 0.28) * cellH).roundToInt().coerceIn(0, frame.height - 1)
+        return PixelBuffer.manhattanRgb(frame.argb(probeX, probeY), cornerBg) >= 55
     }
 
     // ========================================================================
@@ -822,43 +877,77 @@ class VisionBoardExtractorAdapter(
     ): Int? {
         val cellW = geo.widthPx.toDouble() / geo.cols
         val cellH = geo.heightPx.toDouble() / geo.rows
-        val x0 = (geo.leftPx + (col + 0.16) * cellW).roundToInt().coerceIn(0, frame.width - 1)
-        val x1 = (geo.leftPx + (col + 0.84) * cellW).roundToInt().coerceIn(0, frame.width - 1)
-        val y0 = (geo.topPx + (row + 0.16) * cellH).roundToInt().coerceIn(0, frame.height - 1)
-        val y1 = (geo.topPx + (row + 0.84) * cellH).roundToInt().coerceIn(0, frame.height - 1)
+        val x0 = (geo.leftPx + (col + 0.15) * cellW).roundToInt().coerceIn(0, frame.width - 1)
+        val x1 = (geo.leftPx + (col + 0.85) * cellW).roundToInt().coerceIn(0, frame.width - 1)
+        val y0 = (geo.topPx + (row + 0.15) * cellH).roundToInt().coerceIn(0, frame.height - 1)
+        val y1 = (geo.topPx + (row + 0.85) * cellH).roundToInt().coerceIn(0, frame.height - 1)
 
-        // Note: Zip checkpoints often sit inside a solid dark circle badge -> sample badge interior background!
-        val cornerBg = sampleCellRingColor(frame, geo, row, col)
-        val midSampleBg = frame.argb(
-            (geo.leftPx + (col + 0.28) * cellW).roundToInt().coerceIn(0, frame.width - 1),
-            (geo.topPx + (row + 0.50) * cellH).roundToInt().coerceIn(0, frame.height - 1),
-        )
+        // Pick dominant cell background from outer inset corners (immune to single-side walls & center circle badges)
+        val cornerSamples = listOf(
+            (geo.leftPx + (col + 0.14) * cellW).roundToInt() to (geo.topPx + (row + 0.14) * cellH).roundToInt(),
+            (geo.leftPx + (col + 0.86) * cellW).roundToInt() to (geo.topPx + (row + 0.14) * cellH).roundToInt(),
+            (geo.leftPx + (col + 0.14) * cellW).roundToInt() to (geo.topPx + (row + 0.86) * cellH).roundToInt(),
+            (geo.leftPx + (col + 0.86) * cellW).roundToInt() to (geo.topPx + (row + 0.86) * cellH).roundToInt(),
+        ).map { (sx, sy) ->
+            frame.argb(sx.coerceIn(0, frame.width - 1), sy.coerceIn(0, frame.height - 1))
+        }
+        val cornerBg = cornerSamples.maxByOrNull { s ->
+            cornerSamples.count { other -> PixelBuffer.manhattanRgb(s, other) <= 24 }
+        } ?: sampleCellRingColor(frame, geo, row, col)
 
-        // Try direct contrast against cell background first
-        val direct = TemplateDigitRecognizer.recognizeNumberInBox(x0, y0, x1, y1, allowedRange) { x, y ->
+        // Measure foreground bounding box against cell background
+        var bMinX = Int.MAX_VALUE
+        var bMaxX = Int.MIN_VALUE
+        var bMinY = Int.MAX_VALUE
+        var bMaxY = Int.MIN_VALUE
+        var fgCount = 0
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                if (PixelBuffer.manhattanRgb(frame.argb(x, y), cornerBg) >= 55) {
+                    fgCount++
+                    if (x < bMinX) bMinX = x
+                    if (x > bMaxX) bMaxX = x
+                    if (y < bMinY) bMinY = y
+                    if (y > bMaxY) bMaxY = y
+                }
+            }
+        }
+        if (fgCount < 8 || bMinX >= bMaxX || bMinY >= bMaxY) return null
+
+        val bw = bMaxX - bMinX + 1
+        val bh = bMaxY - bMinY + 1
+        val boxArea = max(1, bw * bh)
+
+        // Detect solid circular/pill checkpoint badge (e.g. Zip dark circle with white text inside):
+        // A filled badge covers >= 55% of its bounding box AND its upper-ring sample contrasts with cornerBg.
+        val badgeProbeX = ((bMinX + bMaxX) / 2).coerceIn(0, frame.width - 1)
+        val badgeProbeY = (bMinY + bh * 0.20).roundToInt().coerceIn(0, frame.height - 1)
+        val badgeColor = frame.argb(badgeProbeX, badgeProbeY)
+        val badgeLuma = frame.luma(badgeProbeX, badgeProbeY)
+
+        val isFilledBadge = bw >= cellW * 0.40 &&
+            bh >= cellH * 0.40 &&
+            fgCount >= boxArea * 0.52 &&
+            PixelBuffer.manhattanRgb(badgeColor, cornerBg) >= 55
+
+        if (isFilledBadge) {
+            // Inset 28% horizontally & 24% vertically so we stay strictly inside the circle (never touching cellBg corners!)
+            // Do NOT require px != cornerBg, because white digits inside a black circle match a white cell background!
+            val ix0 = bMinX + max(2, (bw * 0.28).toInt())
+            val ix1 = bMaxX - max(2, (bw * 0.28).toInt())
+            val iy0 = bMinY + max(2, (bh * 0.24).toInt())
+            val iy1 = bMaxY - max(2, (bh * 0.24).toInt())
+            return TemplateDigitRecognizer.recognizeNumberInBox(ix0, iy0, ix1, iy1, allowedRange) { x, y ->
+                val px = frame.argb(x, y)
+                abs(frame.luma(x, y) - badgeLuma) >= 65 ||
+                    PixelBuffer.manhattanRgb(px, badgeColor) >= 75
+            }
+        }
+
+        // Plain un-badged digit directly on cell background (Mini Sudoku)
+        return TemplateDigitRecognizer.recognizeNumberInBox(x0, y0, x1, y1, allowedRange) { x, y ->
             PixelBuffer.manhattanRgb(frame.argb(x, y), cornerBg) >= 65
         }
-        if (direct != null && PixelBuffer.manhattanRgb(midSampleBg, cornerBg) < 55) {
-            return direct
-        }
-
-        // If cell contains a dark/colored pill badge (like Zip checkpoint circle), extract high-luma-contrast text inside badge
-        if (PixelBuffer.manhattanRgb(midSampleBg, cornerBg) >= 55) {
-            val badgeLuma = frame.luma(
-                (geo.leftPx + (col + 0.28) * cellW).roundToInt().coerceIn(0, frame.width - 1),
-                (geo.topPx + (row + 0.50) * cellH).roundToInt().coerceIn(0, frame.height - 1),
-            )
-            val gx0 = (geo.leftPx + (col + 0.24) * cellW).roundToInt().coerceIn(0, frame.width - 1)
-            val gx1 = (geo.leftPx + (col + 0.76) * cellW).roundToInt().coerceIn(0, frame.width - 1)
-            val gy0 = (geo.topPx + (row + 0.24) * cellH).roundToInt().coerceIn(0, frame.height - 1)
-            val gy1 = (geo.topPx + (row + 0.76) * cellH).roundToInt().coerceIn(0, frame.height - 1)
-            val insideBadge = TemplateDigitRecognizer.recognizeNumberInBox(gx0, gy0, gx1, gy1, allowedRange) { x, y ->
-                abs(frame.luma(x, y) - badgeLuma) >= 75 && PixelBuffer.manhattanRgb(frame.argb(x, y), cornerBg) >= 40
-            }
-            if (insideBadge != null) return insideBadge
-        }
-
-        return direct
     }
 
     // ========================================================================

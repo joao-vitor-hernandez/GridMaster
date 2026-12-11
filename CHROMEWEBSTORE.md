@@ -43,9 +43,8 @@ Portuguese (Brazil) / English
 | Store Icon [REQUIRED] | 128×128 PNG | ✅ Ready | `apps/chrome-extension/public/icons/icon-128.png` |
 | Toolbar Icon (48) | 48×48 PNG | ✅ Ready | `apps/chrome-extension/public/icons/icon-48.png` |
 | Toolbar Icon (16) | 16×16 PNG | ✅ Ready | `apps/chrome-extension/public/icons/icon-16.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 | ⬜ Planned (Phase 6) | |
-| Screenshot 2 [RECOMMENDED] | 1280×800 | ⬜ Planned (Phase 6) | |
-| Small Promo Tile [RECOMMENDED] | 440×280 | ⬜ Planned (Phase 6) | |
+| Screenshot 1 [REQUIRED] | 1280×800 | ✅ Ready | `docsAntigravity/store-assets/chrome-store-screenshot-1280x800.png` |
+| Small Promo Tile [RECOMMENDED] | 440×280 | ✅ Ready | `docsAntigravity/store-assets/chrome-store-promo-440x280.png` |
 
 ## Permissions Justification
 
@@ -69,7 +68,7 @@ Portuguese (Brazil) / English
 ## Privacy Policy
 
 **Privacy Policy URL** [REQUIRED]
-To be hosted via GitHub Pages / official landing page during Phase 6 release preparation.
+`PRIVACY_POLICY.md` (LGPD & Chrome Web Store compliant — publish via GitHub Pages at `https://joao-vitor-hernandez.github.io/GridMaster/PRIVACY_POLICY.html` or raw repository URL).
 
 ## Distribution
 

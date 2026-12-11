@@ -101,22 +101,21 @@ flowchart LR
 
 ---
 
-## Fase 5 — Expansão Semântica com IA (*Crossclimb* & *Pinpoint*) *(Opcional / Pós-MVP)*
-*Objetivo: Cobrir também os jogos baseados em vocabulário e conhecimentos gerais.*
+## Fase 5 — Expansão Semântica com IA (*Crossclimb* & *Pinpoint*) *(Cancelada — Jogos removidos pelo LinkedIn)*
+*Nota: O LinkedIn descontinuou Crossclimb e Pinpoint da grade diária; fase ignorada por decisão de escopo para seguir direto à Fase 6.*
 
-- [ ] Definir `SemanticAiGatewayPort` com timeout estrito (5s), retry exponencial e schema JSON validado.
-- [ ] Implementar solver híbrido para **Crossclimb** (respostas candidatas via Gemini API + algoritmo de caminho em grafo de palavras mudando exatamente 1 letra por degrau).
-- [ ] Implementar assistente de pistas progressivas para **Pinpoint**.
-- **Critério de Pronto (DoD):** Sugestões validadas ortograficamente exibidas no Overlay da Extensão e do App Android.
+- [-] Definir `SemanticAiGatewayPort` com timeout estrito (5s), retry exponencial e schema JSON validado.
+- [-] Implementar solver híbrido para **Crossclimb** (respostas candidatas via Gemini API + algoritmo de caminho em grafo de palavras mudando exatamente 1 letra por degrau).
+- [-] Implementar assistente de pistas progressivas para **Pinpoint**.
 
 ---
 
-## Fase 6 — Hardening, LGPD e Publicação (Google Play Store & Chrome Web Store)
+## Fase 6 — Hardening, LGPD e Publicação (Google Play Store & Chrome Web Store) (Concluída)
 *Objetivo: Preparar os pacotes comerciais para aprovação de primeira nas revisões das lojas.*
 
-- [ ] Auditoria estática do `AndroidManifest.xml` do flavor `playStore` (confirmar ausência total de `BIND_ACCESSIBILITY_SERVICE` e permissões excessivas).
-- [ ] Auditoria do `manifest.json` da Extensão Chrome (justificativa enxuta de permissões para o painel da Chrome Web Store).
-- [ ] Redigir Política de Privacidade em conformidade com a **LGPD** e requisitos Google (destacando processamento visual 100% efêmero e *on-device*, sem coleta ou armazenamento externo de imagens da tela).
-- [ ] Preparar identidade visual final (ícones, *feature graphic*, screenshots promocionais sem uso indevido de marcas registradas de terceiros).
-- [ ] Gerar pacote final `.zip` para a Chrome Web Store e bundle assinado `app-playStore-release.aab` para o Google Play Console.
-- **Critério de Pronto (DoD):** Pacotes de produção homologados e submetidos às lojas oficiais.
+- [x] Auditoria estática do `AndroidManifest.xml` do flavor `playStore` (confirmar ausência total de `BIND_ACCESSIBILITY_SERVICE`, `INTERNET` e `allowBackup="false"`).
+- [x] Auditoria do `manifest.json` da Extensão Chrome (justificativa enxuta de permissões para o painel da Chrome Web Store).
+- [x] Redigir Política de Privacidade em conformidade com a **LGPD** e requisitos Google em `PRIVACY_POLICY.md` (destacando processamento visual 100% efêmero e *on-device*, sem coleta ou armazenamento externo de imagens da tela).
+- [x] Preparar identidade visual final (ícone adaptativo Android, `512×512`, *feature graphic* `1024×500`, promo tile `440×280` e screenshot `1280×800` em `docsAntigravity/store-assets/` sem uso indevido de marcas registradas de terceiros).
+- [x] Gerar pacote final `gridmaster-chrome-v0.3.0.zip` para a Chrome Web Store e bundle `app-playStore-release.aab` para o Google Play Console.
+- **Critério de Pronto (DoD):** Pacotes de produção homologados e prontos para submissão às lojas oficiais.

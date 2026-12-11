@@ -63,6 +63,7 @@ pnpm-debug.log*
 *.crx
 *.xpi
 release/*.zip
+**/release/*.zip
 artifacts/*.zip
 
 # Testing & Coverage (Vitest / JUnit / Playwright)
