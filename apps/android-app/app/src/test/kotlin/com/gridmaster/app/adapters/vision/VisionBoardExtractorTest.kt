@@ -417,4 +417,125 @@ class VisionBoardExtractorTest {
         val ptPlan = useCase.solveBoard(ptBoard)
         assertEquals(5, (ptPlan.solution as PatchesSolution).patches.size)
     }
+
+    @Test
+    fun `should detect 6x6 board on 1080x2400 phone screen with header bar and bottom action buttons`() {
+        // Off-white LinkedIn background (#F8F7F4) + #FFFFFF board (low background contrast < 28!)
+        val canvas = TestPixelCanvas(1080, 2400, TestPixelCanvas.rgb(248, 247, 244))
+        // Top LinkedIn header bar & timer
+        canvas.fillRect(0, 0, 1080, 220, TestPixelCanvas.rgb(255, 255, 255))
+        canvas.drawLine(0, 220, 1080, 220, 2, TestPixelCanvas.rgb(220, 220, 220))
+
+        // White 6x6 grid centered on screen
+        val left = 60
+        val top = 620
+        val cs = 160
+        canvas.fillRect(left, top, cs * 6, cs * 6, TestPixelCanvas.rgb(255, 255, 255))
+        val gridCol = TestPixelCanvas.rgb(210, 212, 216)
+        for (i in 0..6) {
+            canvas.drawLine(left + i * cs, top, left + i * cs, top + 6 * cs, 2, gridCol)
+            canvas.drawLine(left, top + i * cs, left + 6 * cs, top + i * cs, 2, gridCol)
+        }
+
+        // Bottom "Desfazer / Dica" pill buttons
+        canvas.fillRect(80, 1740, 420, 96, TestPixelCanvas.rgb(228, 228, 231))
+        canvas.fillRect(580, 1740, 420, 96, TestPixelCanvas.rgb(255, 255, 255))
+
+        val geo = vision.detectGridGeometry(canvas.toBuffer())
+        assertEquals(6, geo?.rows)
+        assertEquals(6, geo?.cols)
+        assertTrue("leftPx=${geo?.leftPx} should be within 6px of $left", kotlin.math.abs((geo?.leftPx ?: 0) - left) <= 6)
+        assertTrue("topPx=${geo?.topPx} should be within 6px of $top", kotlin.math.abs((geo?.topPx ?: 0) - top) <= 6)
+    }
+
+    @Test
+    fun `should distinguish sans-serif 1 and 16 from 3 and 36`() {
+        // Draw a realistic wide-beak serifless Roboto '1' (width ~ 45% of height, no bottom serif)
+        val canvas = TestPixelCanvas(200, 200, TestPixelCanvas.rgb(139, 155, 255))
+        val ink = TestPixelCanvas.rgb(30, 41, 59)
+        // Right-aligned vertical stem at x=104..116, y=50..130
+        canvas.fillRect(104, 50, 12, 80, ink)
+        // Diagonal top-left beak at x=84..106, y=50..64
+        canvas.fillRect(92, 54, 14, 10, ink)
+        canvas.fillRect(84, 60, 12, 8, ink)
+
+        val buf = canvas.toBuffer()
+        val recognized = TemplateDigitRecognizer.recognizeNumberInBox(60, 40, 140, 150, 1..99) { x, y ->
+            PixelBuffer.manhattanRgb(buf.argb(x, y), TestPixelCanvas.rgb(139, 155, 255)) >= 65
+        }
+        assertEquals(1, recognized)
+
+        // Also ensure a rounded '2' is NEVER misclassified as '1'
+        val c2 = TestPixelCanvas(200, 200, TestPixelCanvas.rgb(90, 200, 250))
+        c2.drawDigitGlyph(2, 100, 100, scale = 4, color = ink)
+        val b2 = c2.toBuffer()
+        val rec2 = TemplateDigitRecognizer.recognizeNumberInBox(60, 40, 140, 150, 1..99) { x, y ->
+            PixelBuffer.manhattanRgb(b2.argb(x, y), TestPixelCanvas.rgb(90, 200, 250)) >= 65
+        }
+        assertEquals(2, rec2)
+    }
+
+    @Test
+    fun `should extract and solve 3x3 Sumbreak with x2 star modifier and ignore dark floating pill`() {
+        val canvas = TestPixelCanvas(1080, 2400, TestPixelCanvas.rgb(248, 250, 253))
+        val darkInk = TestPixelCanvas.rgb(30, 41, 59)
+        val grid = listOf(
+            listOf(1, 1, 16),
+            listOf(1, null, 4),
+            listOf(1, 2, 2),
+        )
+        for (r in 0..2) {
+            for (c in 0..2) {
+                val cx = 240 + c * 300
+                val cy = 700 + r * 300
+                val v = grid[r][c]
+                if (v != null) {
+                    val col = when (v) {
+                        1 -> TestPixelCanvas.rgb(139, 155, 255)
+                        2 -> TestPixelCanvas.rgb(90, 200, 250)
+                        4 -> TestPixelCanvas.rgb(34, 211, 238)
+                        else -> TestPixelCanvas.rgb(52, 211, 153)
+                    }
+                    canvas.fillCircle(cx, cy, if (v >= 16) 96 else 74, col)
+                    if (v >= 10) {
+                        canvas.drawDigitGlyph(v / 10, cx - 18, cy, scale = 3, color = darkInk)
+                        canvas.drawDigitGlyph(v % 10, cx + 18, cy, scale = 3, color = darkInk)
+                    } else {
+                        canvas.drawDigitGlyph(v, cx, cy, scale = 3, color = darkInk)
+                    }
+                } else {
+                    // Center (1,1) pastel purple '#D695FF' 10-pointed star with deep '#F8FAFD' notches + 'x2'
+                    val starColor = TestPixelCanvas.rgb(214, 149, 255)
+                    canvas.fillCircle(cx, cy, 80, starColor)
+                    // Carve 10 deep background notches into outer ring (simulating 10-pointed star valleys!)
+                    val bgCol = TestPixelCanvas.rgb(248, 250, 253)
+                    for (k in 0 until 10) {
+                        val ang = k * (2.0 * Math.PI / 10.0)
+                        val nx = cx + (kotlin.math.cos(ang) * 68).toInt()
+                        val ny = cy + (kotlin.math.sin(ang) * 68).toInt()
+                        canvas.fillCircle(nx, ny, 18, bgCol)
+                    }
+                    canvas.drawLine(cx - 26, cy - 11, cx - 10, cy + 11, 3, darkInk)
+                    canvas.drawLine(cx - 26, cy + 11, cx - 10, cy - 11, 3, darkInk)
+                    canvas.drawDigitGlyph(2, cx + 15, cy, scale = 3, color = darkInk)
+                }
+            }
+        }
+
+        // Distractors: (1) dark obsidian Floating Pill & (2) colorful off-grid corner FAB at (980, 1700)
+        canvas.fillCircle(960, 1720, 56, TestPixelCanvas.rgb(15, 23, 42))
+        canvas.fillCircle(980, 1680, 62, TestPixelCanvas.rgb(59, 130, 246))
+        canvas.drawDigitGlyph(4, 980, 1680, scale = 2, color = TestPixelCanvas.rgb(255, 255, 255))
+
+        val extracted = vision.extractFromFrame(canvas.toBuffer(), PuzzleType.SUMBREAK)
+        val board = extracted.board as SumbreakBoard
+        assertEquals(3, board.rows)
+        assertEquals(3, board.cols)
+        assertEquals(1, board.modifiers.size)
+        assertEquals(SumbreakModifierOp.MUL, board.modifiers.first().op)
+        assertEquals(2, board.modifiers.first().amount)
+
+        val plan = useCase.solveBoard(board)
+        assertEquals(32, (plan.solution as SumbreakSolution).finalValue)
+    }
 }

@@ -31,18 +31,18 @@ object TemplateDigitRecognizer {
             "..######..",
         ),
         1 to arrayOf(
-            "....###...",
-            "..#####...",
-            ".######...",
-            "....###...",
-            "....###...",
-            "....###...",
-            "....###...",
-            "....###...",
-            "....###...",
-            "....###...",
-            "....###...",
-            "....###...",
+            ".....####.",
+            "...######.",
+            ".########.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
+            ".....####.",
             ".#########",
             ".#########",
         ),
@@ -176,22 +176,22 @@ object TemplateDigitRecognizer {
         ),
     )
 
-    // Alternate straight-stem '1' without bottom serif (common in modern UI fonts like Inter/Roboto)
+    // Alternate straight-stem '1' without bottom serif (Inter/Roboto: right-aligned trunk at x=5..9)
     private val ALT_ONE: Array<String> = arrayOf(
-        "...#####..",
-        ".#######..",
-        ".##..###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
-        ".....###..",
+        "....######",
+        "..########",
+        "##########",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
+        ".....#####",
     )
 
     private val COMPILED_TEMPLATES: List<Pair<Int, BooleanArray>> = buildList {
@@ -321,7 +321,7 @@ object TemplateDigitRecognizer {
         if (gh < 5) return null
 
         // Very narrow vertical stroke aspect ratio -> unambiguously '1'
-        if (1 in allowedDigits && gw.toFloat() / gh.toFloat() <= 0.34f) {
+        if (1 in allowedDigits && gw.toFloat() / gh.toFloat() <= 0.36f) {
             return 1
         }
 
@@ -371,7 +371,37 @@ object TemplateDigitRecognizer {
                 else -> 0
             }
             val holeAdjustment = if (holes == expectedHoles) 0.14 else -0.10
-            val score = iou + holeAdjustment
+
+            // Sans-serif '1' structural check: strong right trunk + empty mid/diagonal-left (ny = 4..11, nx = 0..3)
+            var extraBonus = 0.0
+            if (digit == 1 || digit == 3) {
+                var midLeftBodyInk = 0
+                for (ny in 4..11) {
+                    for (nx in 0..3) {
+                        if (norm[ny * NORM_W + nx]) midLeftBodyInk++
+                    }
+                }
+                var veryBottomLeftInk = 0
+                for (ny in 12 until NORM_H) {
+                    for (nx in 0..2) {
+                        if (norm[ny * NORM_W + nx]) veryBottomLeftInk++
+                    }
+                }
+                var centerMiddleBarInk = 0
+                for (ny in 5..8) {
+                    for (nx in 2..5) {
+                        if (norm[ny * NORM_W + nx]) centerMiddleBarInk++
+                    }
+                }
+                val hasContinuousRightTrunk = (1..12).count { ny ->
+                    (5 until NORM_W).any { nx -> norm[ny * NORM_W + nx] }
+                } >= 10
+                val looksLikeOne = hasContinuousRightTrunk && midLeftBodyInk == 0 && (veryBottomLeftInk == 0 || centerMiddleBarInk <= 1)
+                if (looksLikeOne && digit == 1) extraBonus = 0.16
+                if (looksLikeOne && digit == 3 && veryBottomLeftInk <= 1) extraBonus = -0.16
+            }
+
+            val score = iou + holeAdjustment + extraBonus
 
             if (score > bestScore) {
                 bestScore = score

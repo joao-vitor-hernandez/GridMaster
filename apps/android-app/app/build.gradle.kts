@@ -32,6 +32,7 @@ android {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
             buildConfigField("boolean", "ALLOW_AUTO_EXECUTE", "true")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

@@ -89,14 +89,14 @@ flowchart LR
 
 ---
 
-## Fase 4 — App Android Nativo: Botão Flutuante, Overlay e `.APK` de Teste (Próxima)
+## Fase 4 — App Android Nativo: Botão Flutuante, Overlay e `.APK` de Teste (Concluída)
 *Objetivo: Gerar o `.apk` instalável para uso real no celular, tanto no modo Gabarito Visual quanto no modo Auto-Click.*
 
-- [ ] Construir telas de Onboarding e Permissões em Jetpack Compose (fluxo guiado passo a passo com barra de progresso — *Efeito Zeigarnik*).
-- [ ] Construir o **Botão Flutuante (*Floating Pill*)** via `WindowManager` (`>= 48x48dp`, encaixe magnético nas bordas, posicionado na *Thumb Zone*).
-- [ ] Implementar `FloatingOverlayPresenterAdapter` (desenha o gabarito transparente alinhado perfeitamente às coordenadas da tela capturada).
-- [ ] Implementar `AccessibilityGestureExecutorAdapter` **apenas** em `src/personalDev/` (toques sequenciais humanizados + gesto contínuo `Path` para resolver o *Zip* em um único arrasto fluido).
-- [ ] Compilar e assinar o pacote de teste `app-personalDev-release.apk` para instalação e validação prática no smartphone.
+- [x] Construir telas de Onboarding e Permissões em Jetpack Compose (fluxo guiado passo a passo com barra de progresso — *Efeito Zeigarnik*).
+- [x] Construir o **Botão Flutuante (*Floating Pill*)** via `WindowManager` (`>= 48x48dp`, encaixe magnético nas bordas, posicionado na *Thumb Zone*).
+- [x] Implementar `FloatingOverlayPresenterAdapter` (desenha o gabarito transparente alinhado perfeitamente às coordenadas da tela capturada).
+- [x] Implementar `AccessibilityGestureExecutorAdapter` **apenas** em `src/personalDev/` (toques sequenciais humanizados + gesto contínuo `Path` para resolver o *Zip* em um único arrasto fluido).
+- [x] Compilar e assinar o pacote de teste `app-personalDev-release.apk` para instalação e validação prática no smartphone.
 - **Critério de Pronto (DoD):** `.apk` instalado no celular resolvendo os puzzles ao vivo sem erros e com resposta rápida.
 
 ---

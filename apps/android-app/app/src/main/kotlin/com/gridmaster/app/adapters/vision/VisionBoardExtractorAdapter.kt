@@ -45,6 +45,7 @@ class VisionBoardExtractorAdapter(
             }
 
         val resolvedType = puzzleTypeHint ?: classifyGridPuzzleType(frame, gridGeo)
+        logDebug("extractFromFrame: resolvedType=$resolvedType, geo=$gridGeo")
 
         val board: PuzzleBoard = when (resolvedType) {
             PuzzleType.QUEENS -> extractQueens(frame, gridGeo)
@@ -67,15 +68,28 @@ class VisionBoardExtractorAdapter(
         val h = frame.height
         if (w < 80 || h < 80) return null
 
-        // Sample dominant outer page/screen background color near margins
-        val bgSamples = listOf(
-            frame.argb(w / 2, max(2, h / 25)),
-            frame.argb(max(2, w / 30), h / 2),
-            frame.argb(min(w - 3, w - w / 30), h / 2),
-        )
-        val pageBg = bgSamples[1]
+        // Fast path: clean bounding-box contrast against outer page background
+        detectByBackgroundContrast(frame)?.let { candidate ->
+            val cellW = candidate.widthPx.toDouble() / candidate.cols
+            val cellH = candidate.heightPx.toDouble() / candidate.rows
+            if (abs(cellW - cellH) <= max(cellW, cellH) * 0.25) {
+                logDebug("detectGridGeometry(contrast): $candidate")
+                return candidate
+            }
+        }
 
-        // Scan vertical middle region to find bounding box of non-page-background board area
+        // Real-device fallback: ignore headers/timers/buttons/card-padding by locking onto
+        // continuous vertical & horizontal gridlines in the central screen band.
+        return detectByGridlineProjection(frame).also {
+            logDebug("detectGridGeometry(projection): $it")
+        }
+    }
+
+    private fun detectByBackgroundContrast(frame: PixelBuffer): ScreenGridGeometry? {
+        val w = frame.width
+        val h = frame.height
+        val pageBg = frame.argb(max(2, w / 30), h / 2)
+
         val ySearchStart = (h * 0.04).toInt()
         val ySearchEnd = (h * 0.94).toInt()
         val xSearchStart = (w * 0.02).toInt()
@@ -106,7 +120,126 @@ class VisionBoardExtractorAdapter(
         }
 
         if (minX >= maxX - 60 || minY >= maxY - 60) return null
+        return refineBoxToGrid(frame, minX, maxX, minY, maxY)
+    }
 
+    private fun detectByGridlineProjection(frame: PixelBuffer): ScreenGridGeometry? {
+        val w = frame.width
+        val h = frame.height
+        val yProbeStart = (h * 0.22).toInt()
+        val yProbeEnd = (h * 0.72).toInt()
+        val yProbeSpan = max(1, yProbeEnd - yProbeStart)
+
+        // 1. Find vertical lines spanning the central portrait band
+        val xStart = (w * 0.02).toInt()
+        val xEnd = (w * 0.98).toInt()
+        val vCov = DoubleArray(w)
+        for (x in xStart until xEnd) {
+            var edges = 0
+            for (y in yProbeStart until yProbeEnd) {
+                val step1 = PixelBuffer.manhattanRgb(frame.argb(x, y), frame.argb(x - 1, y))
+                val step2 = PixelBuffer.manhattanRgb(frame.argb(x + 1, y), frame.argb(x - 1, y))
+                if (max(step1, step2) >= 14) edges++
+            }
+            vCov[x] = edges.toDouble() / yProbeSpan
+        }
+
+        // Collect local vertical line peaks so outer card borders/padding don't fool grid alignment
+        val leftPeaks = collectLocalPeaks(vCov, xStart, w / 2, minVal = 0.22, limit = 8)
+        val rightPeaks = collectLocalPeaks(vCov, w / 2, xEnd - 1, minVal = 0.22, limit = 8)
+
+        var bestMinX = -1
+        var bestMaxX = -1
+        var bestCols = -1
+        var bestXScore = Double.NEGATIVE_INFINITY
+
+        for (lx in leftPeaks) {
+            for (rx in rightPeaks) {
+                val spanW = rx - lx + 1
+                if (spanW < w * 0.45) continue
+                val xLocalCov = DoubleArray(spanW) { dx -> vCov[lx + dx] }
+                val candidate = estimatePeriodicDivisionsWithScore(xLocalCov, minDivs = 4, maxDivs = 10)
+                if (candidate != null) {
+                    val (cDivs, cScore) = candidate
+                    // Prefer wider spans when scores are comparable so we don't pick a sub-grid
+                    val totalScore = cScore + (spanW.toDouble() / w) * 0.8
+                    if (totalScore > bestXScore) {
+                        bestXScore = totalScore
+                        bestMinX = lx
+                        bestMaxX = rx
+                        bestCols = cDivs
+                    }
+                }
+            }
+        }
+
+        if (bestMinX == -1 || bestCols == -1) return null
+        val minX = bestMinX
+        val maxX = bestMaxX
+        val boxW = maxX - minX + 1
+        val cols = bestCols
+        val cellSize = boxW.toDouble() / cols
+
+        // 2. Compute horizontal gridline coverage strictly inside [minX + 6 .. maxX - 6]
+        val yScanStart = (h * 0.10).toInt()
+        val yScanEnd = (h * 0.88).toInt()
+        val xSpan = max(1, boxW - 12)
+        val hCov = DoubleArray(h)
+        for (y in yScanStart until yScanEnd) {
+            var edges = 0
+            for (x in (minX + 6)..(maxX - 6)) {
+                val step1 = PixelBuffer.manhattanRgb(frame.argb(x, y), frame.argb(x, y - 1))
+                val step2 = PixelBuffer.manhattanRgb(frame.argb(x, y + 1), frame.argb(x, y - 1))
+                if (max(step1, step2) >= 14) edges++
+            }
+            hCov[y] = edges.toDouble() / xSpan
+        }
+
+        // 3. Slide a square-cell template of `cols` rows to lock exact topY (ignoring headers/buttons)
+        val rows = cols
+        val expectedH = (rows * cellSize).roundToInt()
+        var bestTop = -1
+        var bestScore = Double.NEGATIVE_INFINITY
+        val maxTop = yScanEnd - expectedH - 2
+        if (maxTop <= yScanStart) return null
+
+        for (topY in yScanStart..maxTop step 2) {
+            var lineScore = 0.0
+            var minLine = Double.POSITIVE_INFINITY
+            for (k in 0..rows) {
+                val ly = (topY + k * cellSize).roundToInt().coerceIn(yScanStart, yScanEnd - 1)
+                var localMax = 0.0
+                for (off in -3..3) {
+                    val v = hCov[(ly + off).coerceIn(yScanStart, yScanEnd - 1)]
+                    if (v > localMax) localMax = v
+                }
+                lineScore += localMax
+                if (localMax < minLine) minLine = localMax
+            }
+            if (minLine > 0.20 && lineScore > bestScore) {
+                bestScore = lineScore
+                bestTop = topY
+            }
+        }
+
+        if (bestTop == -1) return null
+        return ScreenGridGeometry(
+            leftPx = minX,
+            topPx = bestTop,
+            widthPx = boxW,
+            heightPx = expectedH,
+            rows = rows,
+            cols = cols,
+        )
+    }
+
+    private fun refineBoxToGrid(
+        frame: PixelBuffer,
+        minX: Int,
+        maxX: Int,
+        minY: Int,
+        maxY: Int,
+    ): ScreenGridGeometry? {
         // Refine to tightest square-ish grid boundary via 1D line-continuity coverage
         val boxW = maxX - minX + 1
         val boxH = maxY - minY + 1
@@ -120,7 +253,7 @@ class VisionBoardExtractorAdapter(
             for (y in (minY + 4)..(maxY - 4)) {
                 val step1 = PixelBuffer.manhattanRgb(frame.argb(x, y), frame.argb(x - 1, y))
                 val step2 = PixelBuffer.manhattanRgb(frame.argb(x + 1, y), frame.argb(x - 1, y))
-                if (max(step1, step2) >= 22) edgePixels++
+                if (max(step1, step2) >= 18) edgePixels++
             }
             xCoverage[dx] = edgePixels.toDouble() / ySpan
         }
@@ -134,7 +267,7 @@ class VisionBoardExtractorAdapter(
             for (x in (minX + 4)..(maxX - 4)) {
                 val step1 = PixelBuffer.manhattanRgb(frame.argb(x, y), frame.argb(x, y - 1))
                 val step2 = PixelBuffer.manhattanRgb(frame.argb(x, y + 1), frame.argb(x, y - 1))
-                if (max(step1, step2) >= 22) edgePixels++
+                if (max(step1, step2) >= 18) edgePixels++
             }
             yCoverage[dy] = edgePixels.toDouble() / xSpan
         }
@@ -152,6 +285,30 @@ class VisionBoardExtractorAdapter(
         )
     }
 
+    private fun collectLocalPeaks(
+        arr: DoubleArray,
+        from: Int,
+        to: Int,
+        minVal: Double,
+        limit: Int,
+    ): List<Int> {
+        val peaks = ArrayList<Pair<Int, Double>>()
+        for (x in max(2, from)..min(arr.size - 3, to)) {
+            val v = arr[x]
+            if (v < minVal) continue
+            var isPeak = true
+            for (off in -5..5) {
+                val nx = (x + off).coerceIn(0, arr.size - 1)
+                if (arr[nx] > v || (arr[nx] == v && nx < x)) {
+                    isPeak = false
+                    break
+                }
+            }
+            if (isPeak) peaks.add(x to v)
+        }
+        return peaks.sortedByDescending { it.second }.take(limit).map { it.first }
+    }
+
     /**
      * Picks the true grid track count (avoiding sub-harmonics like 3 on a 6x6 grid)
      * by requiring high continuous line coverage on every k/divs boundary while penalizing
@@ -161,7 +318,13 @@ class VisionBoardExtractorAdapter(
         coverage: DoubleArray,
         minDivs: Int,
         maxDivs: Int,
-    ): Int? {
+    ): Int? = estimatePeriodicDivisionsWithScore(coverage, minDivs, maxDivs)?.first
+
+    private fun estimatePeriodicDivisionsWithScore(
+        coverage: DoubleArray,
+        minDivs: Int,
+        maxDivs: Int,
+    ): Pair<Int, Double>? {
         val span = coverage.size
         if (span < 60) return null
 
@@ -190,8 +353,8 @@ class VisionBoardExtractorAdapter(
                 if (pk < minLineCoverage) minLineCoverage = pk
             }
 
-            // Every internal gridline must span at least ~45% of the board dimension
-            if (minLineCoverage < 0.45) continue
+            // Every internal gridline must span at least ~25% (supports dashed Patches borders)
+            if (minLineCoverage < 0.25) continue
 
             var midSum = 0.0
             for (k in 0 until divs) {
@@ -208,7 +371,7 @@ class VisionBoardExtractorAdapter(
             }
         }
 
-        return if (bestDiv != -1) bestDiv else null
+        return if (bestDiv != -1) bestDiv to bestScore else null
     }
 
     private fun classifyGridPuzzleType(
@@ -229,7 +392,15 @@ class VisionBoardExtractorAdapter(
             }
         }
 
-        // 2. Patches check: colored inner shape badges smaller than full cells
+        // 2. Tango check (before Patches so Sun/Moon icons aren't mistaken for unnumbered Patches badges)
+        if (geo.rows == geo.cols && geo.rows % 2 == 0) {
+            val tangoCandidate = runCatching { extractTango(frame, geo) }.getOrNull()
+            if (tangoCandidate != null && tangoCandidate.connectors.isNotEmpty()) {
+                return PuzzleType.TANGO
+            }
+        }
+
+        // 3. Patches check: colored inner shape badges smaller than full cells
         val patchCandidate = runCatching { extractPatches(frame, geo) }.getOrNull()
         if (patchCandidate != null && patchCandidate.clues.size >= 2 &&
             patchCandidate.clues.any { it.shape != PatchShapeType.ANY_RECT || it.targetArea == null }
@@ -237,16 +408,12 @@ class VisionBoardExtractorAdapter(
             return PuzzleType.PATCHES
         }
 
-        // 3. Tango check: even grid with Sun/Moon or '=' / 'x' connectors
+        // 4. Tango fallback (boards with Sun/Moon symbols and no connectors)
         if (geo.rows == geo.cols && geo.rows % 2 == 0) {
             val tangoCandidate = runCatching { extractTango(frame, geo) }.getOrNull()
-            if (tangoCandidate != null &&
-                (tangoCandidate.connectors.isNotEmpty() ||
-                    tangoCandidate.grid.flatten().count { it != null } >= 2)
-            ) {
-                // Distinguish from Mini Sudoku/Zip by checking if digits 1..6 dominate instead
+            if (tangoCandidate != null && tangoCandidate.grid.flatten().count { it != null } >= 2) {
                 val sudokuDigits = countRecognizedCellDigits(frame, geo, 1..geo.cols)
-                if (sudokuDigits < 4 || tangoCandidate.connectors.isNotEmpty()) {
+                if (sudokuDigits < 4) {
                     return PuzzleType.TANGO
                 }
             }
@@ -412,18 +579,19 @@ class VisionBoardExtractorAdapter(
                 if (c + 1 < n) {
                     val mx = (geo.leftPx + (c + 1) * cellW).roundToInt()
                     val my = (geo.topPx + (r + 0.5) * cellH).roundToInt()
-                    val type = classifyTangoConnectorAt(frame, mx, my, (min(cellW, cellH) * 0.16).roundToInt(), bg, verticalBoundary = true)
+                    val type = classifyTangoConnectorAt(frame, mx, my, min(max(7, (min(cellW, cellH) * 0.11).roundToInt()), 18), bg, verticalBoundary = true)
                     if (type != null) connectors.add(TangoConnector(r, c, r, c + 1, type))
                 }
                 if (r + 1 < n) {
                     val mx = (geo.leftPx + (c + 0.5) * cellW).roundToInt()
                     val my = (geo.topPx + (r + 1) * cellH).roundToInt()
-                    val type = classifyTangoConnectorAt(frame, mx, my, (min(cellW, cellH) * 0.16).roundToInt(), bg, verticalBoundary = false)
+                    val type = classifyTangoConnectorAt(frame, mx, my, min(max(7, (min(cellW, cellH) * 0.11).roundToInt()), 18), bg, verticalBoundary = false)
                     if (type != null) connectors.add(TangoConnector(r, c, r + 1, c, type))
                 }
             }
         }
 
+        logDebug("extractTango: size=$n, grid=$grid, connectors=$connectors")
         return TangoBoard(size = n, grid = grid, connectors = connectors)
     }
 
@@ -478,6 +646,8 @@ class VisionBoardExtractorAdapter(
                 val adx = abs(dx)
                 val ady = abs(dy)
                 if (adx < 2 || ady < 2) continue
+                if (verticalBoundary && adx <= 2) continue
+                if (!verticalBoundary && ady <= 2) continue
                 if (isGlyphInk(mx + dx, my + dy)) {
                     xs.add(adx.toDouble())
                     ys.add(ady.toDouble())
@@ -698,12 +868,25 @@ class VisionBoardExtractorAdapter(
     fun extractSumbreakFromFrame(frame: PixelBuffer): ExtractedScreenBoard {
         val w = frame.width
         val h = frame.height
-        val bg = frame.argb(max(2, w / 20), max(2, h / 20))
+        val yMinScan = (h * 0.14).toInt()
+        val yMaxScan = (h * 0.80).toInt()
+        // Estimate the dominant card background inside the central board area (mode of 15 samples)
+        val bgSamples = ArrayList<Int>(15)
+        for (ry in listOf(0.24, 0.38, 0.52, 0.64, 0.72)) {
+            for (rx in listOf(0.14, 0.50, 0.86)) {
+                bgSamples.add(frame.argb((w * rx).toInt(), (h * ry).toInt()))
+            }
+        }
+        val bg = bgSamples.maxByOrNull { s ->
+            bgSamples.count { other -> PixelBuffer.manhattanRgb(s, other) <= 18 }
+        } ?: bgSamples.first()
 
-        // Connected-component blob scan for colored circular tiles
+        // Connected-component blob scan for colored circular tiles inside the board band
         val step = if (min(w, h) >= 700) 2 else 1
         val sw = w / step
         val sh = h / step
+        val syStart = (yMinScan / step).coerceIn(0, sh - 1)
+        val syEnd = (yMaxScan / step).coerceIn(syStart, sh - 1)
         val visited = BooleanArray(sw * sh)
         val queue = IntArray(sw * sh)
 
@@ -718,7 +901,7 @@ class VisionBoardExtractorAdapter(
         )
 
         val blobs = ArrayList<CircleBlob>()
-        for (sy in 0 until sh) {
+        for (sy in syStart..syEnd) {
             for (sx in 0 until sw) {
                 val startIdx = sy * sw + sx
                 if (visited[startIdx]) continue
@@ -772,22 +955,44 @@ class VisionBoardExtractorAdapter(
                 val bw = (bMaxX - bMinX + 1) * step
                 val bh = (bMaxY - bMinY + 1) * step
                 val aspect = bw.toDouble() / max(1, bh)
-                if (bw in 22..(w / 2) && bh in 22..(h / 2) && aspect in 0.78..1.28 && tail >= 35) {
+                val minDia = if (w >= 900) 36 else 22
+                val maxDia = w / 3
+                if (bw in minDia..maxDia && bh in minDia..maxDia && aspect in 0.78..1.28 && tail >= 35) {
                     val cx = (sumX.toDouble() / tail) * step
                     val cy = (sumY.toDouble() / tail) * step
-                    val ringSampleX = (bMinX * step + bw * 0.22).roundToInt().coerceIn(0, w - 1)
-                    val ringSampleY = cy.roundToInt().coerceIn(0, h - 1)
-                    blobs.add(
-                        CircleBlob(
-                            minX = bMinX * step,
-                            minY = bMinY * step,
-                            maxX = min(w - 1, (bMaxX + 1) * step - 1),
-                            maxY = min(h - 1, (bMaxY + 1) * step - 1),
-                            cx = cx,
-                            cy = cy,
-                            sampleColor = frame.argb(ringSampleX, ringSampleY),
-                        ),
-                    )
+                    val bx0Px = bMinX * step
+                    val by0Px = bMinY * step
+                    val ringSamples = listOf(
+                        bx0Px + (bw * 0.24).roundToInt() to cy.roundToInt(),
+                        bx0Px + (bw * 0.76).roundToInt() to cy.roundToInt(),
+                        cx.roundToInt() to by0Px + (bh * 0.20).roundToInt(),
+                        cx.roundToInt() to by0Px + (bh * 0.80).roundToInt(),
+                    ).map { (rx, ry) ->
+                        frame.argb(rx.coerceIn(0, w - 1), ry.coerceIn(0, h - 1))
+                    }
+                    // Pick median non-page-background fill color across the 4 ring probes
+                    val fillSample = ringSamples.maxByOrNull { s ->
+                        PixelBuffer.manhattanRgb(s, bg)
+                    } ?: ringSamples.first()
+                    val rCh = (fillSample ushr 16) and 0xFF
+                    val gCh = (fillSample ushr 8) and 0xFF
+                    val bCh = fillSample and 0xFF
+                    val fillLuma = (rCh * 299 + gCh * 587 + bCh * 114) / 1000
+                    val fillSat = maxOf(rCh, gCh, bCh) - minOf(rCh, gCh, bCh)
+                    // Sumbreak tiles & stars are vibrant/pastel colored shapes (excludes dark floating pill / neutral UI buttons)
+                    if (fillLuma >= 60 && fillSat >= 24) {
+                        blobs.add(
+                            CircleBlob(
+                                minX = bx0Px,
+                                minY = by0Px,
+                                maxX = min(w - 1, (bMaxX + 1) * step - 1),
+                                maxY = min(h - 1, (bMaxY + 1) * step - 1),
+                                cx = cx,
+                                cy = cy,
+                                sampleColor = fillSample,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -796,33 +1001,107 @@ class VisionBoardExtractorAdapter(
             throw InvalidBoardError("Nenhum círculo numerado do Sumbreak encontrado na imagem.")
         }
 
-        val medianDiameter = blobs.map { (it.maxX - it.minX + it.maxY - it.minY) / 2.0 }.sorted()[blobs.size / 2]
+        // Remove tiny UI icon outliers relative to the median puzzle tile diameter
+        val rawMedianDia = blobs.map { (it.maxX - it.minX + it.maxY - it.minY) / 2.0 }.sorted()[blobs.size / 2]
+        val filteredBlobs = blobs.filter {
+            val dia = (it.maxX - it.minX + it.maxY - it.minY) / 2.0
+            dia in (rawMedianDia * 0.48)..(rawMedianDia * 1.95)
+        }
+
+        // Separate numbered tiles from modifier stars ('x2', '+2', etc.)
+        val numberedBlobs = ArrayList<Pair<CircleBlob, Int>>()
+        val modifierBlobs = ArrayList<Pair<CircleBlob, Pair<SumbreakModifierOp, Int>>>()
+
+        for (blob in filteredBlobs) {
+            val padX = ((blob.maxX - blob.minX) * 0.22).roundToInt()
+            val padY = ((blob.maxY - blob.minY) * 0.22).roundToInt()
+            val bx0 = blob.minX + padX
+            val by0 = blob.minY + padY
+            val bx1 = blob.maxX - padX
+            val by1 = blob.maxY - padY
+
+            // Require ink to contrast with BOTH the tile/star fill color AND the board background
+            // (so background notches of a 10-pointed star are never mistaken for foreground glyph ink!)
+            val isTileGlyphInk: (Int, Int) -> Boolean = { x, y ->
+                val px = frame.argb(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                PixelBuffer.manhattanRgb(px, blob.sampleColor) >= 60 &&
+                    PixelBuffer.manhattanRgb(px, bg) >= 60
+            }
+
+            // 1. Check strict topological 'xN' / '+N' modifier before 2-digit OCR
+            val strictMod = parseModifierGlyph(frame, bx0, by0, bx1, by1, blob.sampleColor, bg, strictOperatorShape = true)
+            if (strictMod != null) {
+                modifierBlobs.add(blob to strictMod)
+                continue
+            }
+
+            val digit = TemplateDigitRecognizer.recognizeNumberInBox(
+                bx0,
+                by0,
+                bx1,
+                by1,
+                1..99,
+                isTileGlyphInk,
+            )
+            if (digit != null) {
+                numberedBlobs.add(blob to digit)
+            } else {
+                val relaxedMod = parseModifierGlyph(frame, bx0, by0, bx1, by1, blob.sampleColor, bg, strictOperatorShape = false)
+                if (relaxedMod != null) {
+                    modifierBlobs.add(blob to relaxedMod)
+                } else {
+                    logDebug("extractSumbreakFromFrame: unrecognized blob (${blob.minX},${blob.minY})-(${blob.maxX},${blob.maxY}) color=${Integer.toHexString(blob.sampleColor)}")
+                }
+            }
+        }
+
+        logDebug("extractSumbreakFromFrame: rawBlobs=${blobs.size}, numberedBlobs=${numberedBlobs.size}, mods=${modifierBlobs.size}, bg=${Integer.toHexString(bg)}")
+        if (numberedBlobs.isEmpty()) {
+            throw InvalidBoardError("Nenhum círculo numerado do Sumbreak encontrado na imagem.")
+        }
+
+        val candidateBlobs = numberedBlobs.map { it.first } + modifierBlobs.map { it.first }
+        val medianDiameter = candidateBlobs.map { (it.maxX - it.minX + it.maxY - it.minY) / 2.0 }.sorted()[candidateBlobs.size / 2]
         val tol = max(14.0, medianDiameter * 0.45)
 
-        val rowAxis = clusterRegularAxis(blobs.map { it.cy }, tol)
-        val colAxis = clusterRegularAxis(blobs.map { it.cx }, tol)
+        // Filter out off-grid UI elements (e.g. corner FABs/avatars) that share NEITHER row nor column with any other tile
+        val coherentSet = if (candidateBlobs.size >= 4) {
+            candidateBlobs.filter { b ->
+                candidateBlobs.any { other ->
+                    other !== b && (abs(other.cx - b.cx) <= tol || abs(other.cy - b.cy) <= tol)
+                }
+            }.toHashSet()
+        } else {
+            candidateBlobs.toHashSet()
+        }
+
+        val cleanNumbered = numberedBlobs.filter { it.first in coherentSet }
+        val cleanModifiers = modifierBlobs.filter { it.first in coherentSet }
+        val allValidBlobs = cleanNumbered.map { it.first } + cleanModifiers.map { it.first }
+        if (cleanNumbered.isEmpty()) {
+            throw InvalidBoardError("Nenhum círculo numerado alinhado do Sumbreak encontrado.")
+        }
+
+        val rowAxis = clusterRegularAxis(allValidBlobs.map { it.cy }, tol)
+        val colAxis = clusterRegularAxis(allValidBlobs.map { it.cx }, tol)
         val rows = rowAxis.size
         val cols = colAxis.size
 
         val grid = Array(rows) { Array<Int?>(cols) { null } }
-        for (blob in blobs) {
+        for ((blob, digit) in cleanNumbered) {
             val ri = rowAxis.indices.minByOrNull { abs(rowAxis[it] - blob.cy) } ?: continue
             val ci = colAxis.indices.minByOrNull { abs(colAxis[it] - blob.cx) } ?: continue
             if (abs(rowAxis[ri] - blob.cy) > tol * 1.2 || abs(colAxis[ci] - blob.cx) > tol * 1.2) continue
+            grid[ri][ci] = digit
+        }
 
-            val padX = ((blob.maxX - blob.minX) * 0.18).roundToInt()
-            val padY = ((blob.maxY - blob.minY) * 0.18).roundToInt()
-            val digit = TemplateDigitRecognizer.recognizeNumberInBox(
-                blob.minX + padX,
-                blob.minY + padY,
-                blob.maxX - padX,
-                blob.maxY - padY,
-                1..99,
-            ) { x, y ->
-                PixelBuffer.manhattanRgb(frame.argb(x, y), blob.sampleColor) >= 65
-            }
-            if (digit != null) {
-                grid[ri][ci] = digit
+        val modifiers = ArrayList<SumbreakModifier>()
+        for ((blob, opAmt) in cleanModifiers) {
+            val ri = rowAxis.indices.minByOrNull { abs(rowAxis[it] - blob.cy) } ?: continue
+            val ci = colAxis.indices.minByOrNull { abs(colAxis[it] - blob.cx) } ?: continue
+            if (abs(rowAxis[ri] - blob.cy) > tol * 1.2 || abs(colAxis[ci] - blob.cx) > tol * 1.2) continue
+            if (grid[ri][ci] == null) {
+                modifiers.add(SumbreakModifier(ri, ci, opAmt.first, opAmt.second))
             }
         }
 
@@ -841,7 +1120,9 @@ class VisionBoardExtractorAdapter(
             rows = rows,
             cols = cols,
             grid = grid.map { it.toList() },
+            modifiers = modifiers,
         )
+        logDebug("extractSumbreakFromFrame: board=${rows}x${cols}, grid=${board.grid}, mods=$modifiers")
         return ExtractedScreenBoard(board, geo)
     }
 
@@ -859,19 +1140,17 @@ class VisionBoardExtractorAdapter(
         val centers = clusters.map { it.average() }
         if (centers.size < 2) return centers
 
-        var minStep = Double.POSITIVE_INFINITY
-        for (i in 1 until centers.size) {
-            minStep = min(minStep, centers[i] - centers[i - 1])
-        }
-        if (!minStep.isFinite() || minStep <= tol) return centers
+        val steps = (1 until centers.size).map { centers[it] - centers[it - 1] }.sorted()
+        val baseStep = steps[steps.size / 2]
+        if (!baseStep.isFinite() || baseStep <= tol) return centers
 
         val axis = ArrayList<Double>()
         axis.add(centers[0])
         for (i in 1 until centers.size) {
             val prev = centers[i - 1]
             val curr = centers[i]
-            val ratio = ((curr - prev) / minStep).roundToInt()
-            if (ratio in 2..4 && abs((curr - prev) - ratio * minStep) <= tol * 0.8) {
+            val ratio = ((curr - prev) / baseStep).roundToInt()
+            if (ratio in 2..4 && abs((curr - prev) - ratio * baseStep) <= tol * 0.8) {
                 for (s in 1 until ratio) {
                     axis.add(prev + s * ((curr - prev) / ratio))
                 }
@@ -899,10 +1178,10 @@ class VisionBoardExtractorAdapter(
                     (geo.leftPx + (c + 0.08) * cellW).roundToInt().coerceIn(0, frame.width - 1),
                     (geo.topPx + (r + 0.08) * cellH).roundToInt().coerceIn(0, frame.height - 1),
                 )
-                val x0 = (geo.leftPx + (c + 0.10) * cellW).roundToInt().coerceIn(0, frame.width - 1)
-                val x1 = (geo.leftPx + (c + 0.90) * cellW).roundToInt().coerceIn(0, frame.width - 1)
-                val y0 = (geo.topPx + (r + 0.10) * cellH).roundToInt().coerceIn(0, frame.height - 1)
-                val y1 = (geo.topPx + (r + 0.90) * cellH).roundToInt().coerceIn(0, frame.height - 1)
+                val x0 = (geo.leftPx + (c + 0.12) * cellW).roundToInt().coerceIn(0, frame.width - 1)
+                val x1 = (geo.leftPx + (c + 0.88) * cellW).roundToInt().coerceIn(0, frame.width - 1)
+                val y0 = (geo.topPx + (r + 0.12) * cellH).roundToInt().coerceIn(0, frame.height - 1)
+                val y1 = (geo.topPx + (r + 0.88) * cellH).roundToInt().coerceIn(0, frame.height - 1)
 
                 var bMinX = Int.MAX_VALUE
                 var bMaxX = Int.MIN_VALUE
@@ -912,7 +1191,7 @@ class VisionBoardExtractorAdapter(
 
                 for (y in y0..y1) {
                     for (x in x0..x1) {
-                        if (PixelBuffer.manhattanRgb(frame.argb(x, y), cellBg) >= 45) {
+                        if (PixelBuffer.manhattanRgb(frame.argb(x, y), cellBg) >= 55) {
                             coloredCount++
                             if (x < bMinX) bMinX = x
                             if (x > bMaxX) bMaxX = x
@@ -925,13 +1204,49 @@ class VisionBoardExtractorAdapter(
                 val cellArea = max(1, (x1 - x0 + 1) * (y1 - y0 + 1))
                 if (coloredCount < cellArea * 0.12) continue // Empty non-clue cell!
 
+                val roughW = bMaxX - bMinX + 1
+                val roughH = bMaxY - bMinY + 1
+                if (roughW < 8 || roughH < 8) continue
+
+                // Sample dominant fill color inside the badge (top-middle avoids center white digit)
+                val badgeSampleX = ((bMinX + bMaxX) / 2).coerceIn(0, frame.width - 1)
+                val badgeSampleY = (bMinY + roughH * 0.22).roundToInt().coerceIn(0, frame.height - 1)
+                val badgeColor = frame.argb(badgeSampleX, badgeSampleY)
+                val badgeLuma = frame.luma(badgeSampleX, badgeSampleY)
+
+                // Recompute tight bounding box matching actual badge color (excludes drop shadows!)
+                var sMinX = bMaxX
+                var sMaxX = bMinX
+                var sMinY = bMaxY
+                var sMaxY = bMinY
+                var solidMatchCount = 0
+                for (y in bMinY..bMaxY) {
+                    for (x in bMinX..bMaxX) {
+                        val px = frame.argb(x, y)
+                        if (PixelBuffer.manhattanRgb(px, badgeColor) <= 65 &&
+                            PixelBuffer.manhattanRgb(px, cellBg) >= 48
+                        ) {
+                            solidMatchCount++
+                            if (x < sMinX) sMinX = x
+                            if (x > sMaxX) sMaxX = x
+                            if (y < sMinY) sMinY = y
+                            if (y > sMaxY) sMaxY = y
+                        }
+                    }
+                }
+                if (solidMatchCount >= 16 && sMaxX > sMinX + 6 && sMaxY > sMinY + 6) {
+                    bMinX = sMinX
+                    bMaxX = sMaxX
+                    bMinY = sMinY
+                    bMaxY = sMaxY
+                }
+
                 val bw = bMaxX - bMinX + 1
                 val bh = bMaxY - bMinY + 1
-                if (bw < 8 || bh < 8) continue
 
                 // Distinguish '+' cross ANY_RECT from solid rounded rectangles by checking the 4 outer corners
-                val cornerSpanX = max(2, (bw * 0.18).toInt())
-                val cornerSpanY = max(2, (bh * 0.18).toInt())
+                val cornerSpanX = max(2, (bw * 0.16).toInt())
+                val cornerSpanY = max(2, (bh * 0.16).toInt())
                 var cornerFilled = 0
                 var cornerTotal = 0
                 val cornerBoxes = listOf(
@@ -944,7 +1259,7 @@ class VisionBoardExtractorAdapter(
                     for (cy in yr) {
                         for (cx in xr) {
                             cornerTotal++
-                            if (PixelBuffer.manhattanRgb(frame.argb(cx, cy), cellBg) >= 45) {
+                            if (PixelBuffer.manhattanRgb(frame.argb(cx, cy), cellBg) >= 55) {
                                 cornerFilled++
                             }
                         }
@@ -963,16 +1278,11 @@ class VisionBoardExtractorAdapter(
                     }
                 }
 
-                // Sample badge fill color midway between badge top and badge center, then OCR white/contrasting number
-                val badgeSampleX = ((bMinX + bMaxX) / 2).coerceIn(0, frame.width - 1)
-                val badgeSampleY = (bMinY + bh * 0.22).roundToInt().coerceIn(0, frame.height - 1)
-                val badgeColor = frame.argb(badgeSampleX, badgeSampleY)
-                val badgeLuma = frame.luma(badgeSampleX, badgeSampleY)
-
-                val ix0 = bMinX + max(2, (bw * 0.18).toInt())
-                val ix1 = bMaxX - max(2, (bw * 0.18).toInt())
-                val iy0 = bMinY + max(2, (bh * 0.18).toInt())
-                val iy1 = bMaxY - max(2, (bh * 0.18).toInt())
+                // Deeply inset OCR box avoids dashed border / corner notches inside '+' crosses
+                val ix0 = bMinX + max(2, (bw * 0.28).toInt())
+                val ix1 = bMaxX - max(2, (bw * 0.28).toInt())
+                val iy0 = bMinY + max(2, (bh * 0.24).toInt())
+                val iy1 = bMaxY - max(2, (bh * 0.24).toInt())
 
                 val areaNum = TemplateDigitRecognizer.recognizeNumberInBox(
                     ix0,
@@ -981,10 +1291,16 @@ class VisionBoardExtractorAdapter(
                     iy1,
                     1..(rows * cols),
                 ) { x, y ->
-                    abs(frame.luma(x, y) - badgeLuma) >= 75 &&
-                        PixelBuffer.manhattanRgb(frame.argb(x, y), cellBg) < 90 ||
-                        frame.luma(x, y) >= 225 && badgeLuma <= 185
+                    val px = frame.argb(x, y)
+                    val luma = frame.luma(x, y)
+                    val isWhiteGlyph = luma >= 225 && PixelBuffer.manhattanRgb(px, badgeColor) >= 32
+                    val isDarkGlyph = badgeLuma > 190 &&
+                        abs(luma - badgeLuma) >= 75 &&
+                        PixelBuffer.manhattanRgb(px, cellBg) >= 48
+                    isWhiteGlyph || isDarkGlyph
                 }
+
+                logDebug("extractPatches clue ($r,$c): bw=$bw bh=$bh ratio=${"%.2f".format(bw.toDouble()/bh)} corner=${"%.2f".format(cornerRatio)} shape=$shape area=$areaNum")
 
                 clues.add(
                     PatchClue(
@@ -999,9 +1315,206 @@ class VisionBoardExtractorAdapter(
             }
         }
 
+        logDebug("extractPatches: ${rows}x${cols}, clues=${clues.map { "(${it.row},${it.col}:${it.shape.name}=${it.targetArea})" }}")
         if (clues.isEmpty()) {
             throw InvalidBoardError("Nenhuma pista geométrica encontrada na imagem do Patches.")
         }
         return PatchesBoard(rows = rows, cols = cols, clues = clues)
+    }
+
+    private fun parseModifierGlyph(
+        frame: PixelBuffer,
+        bx0: Int,
+        by0: Int,
+        bx1: Int,
+        by1: Int,
+        bgColor: Int,
+        boardBgColor: Int,
+        strictOperatorShape: Boolean,
+    ): Pair<SumbreakModifierOp, Int>? {
+        if (bx1 <= bx0 + 8 || by1 <= by0 + 4) return null
+        fun isInk(x: Int, y: Int): Boolean {
+            val px = frame.argb(x.coerceIn(0, frame.width - 1), y.coerceIn(0, frame.height - 1))
+            return PixelBuffer.manhattanRgb(px, bgColor) >= 60 &&
+                PixelBuffer.manhattanRgb(px, boardBgColor) >= 60
+        }
+
+        // 1. Find tight ink bounding box inside [bx0..bx1] x [by0..by1]
+        var inkMinX = Int.MAX_VALUE
+        var inkMaxX = Int.MIN_VALUE
+        var inkMinY = Int.MAX_VALUE
+        var inkMaxY = Int.MIN_VALUE
+        for (y in by0..by1) {
+            for (x in bx0..bx1) {
+                if (isInk(x, y)) {
+                    if (x < inkMinX) inkMinX = x
+                    if (x > inkMaxX) inkMaxX = x
+                    if (y < inkMinY) inkMinY = y
+                    if (y > inkMaxY) inkMaxY = y
+                }
+            }
+        }
+        val inkW = inkMaxX - inkMinX + 1
+        val inkH = inkMaxY - inkMinY + 1
+        if (inkW < 10 || inkH < 5 || inkW < inkH * 0.65) return null
+
+        // 2. Search vertical valley column(s) between left symbol ('x'/'+') and right digit
+        val leftMargin = max(3, inkW / 5)
+        val rightMargin = max(3, inkW / 4)
+        val xStart = inkMinX + leftMargin
+        val xEnd = inkMaxX - rightMargin
+        if (xStart > xEnd) return null
+
+        val candidateSplits = (xStart..xEnd).map { x ->
+            var colInk = 0
+            for (y in inkMinY..inkMaxY) {
+                if (isInk(x, y)) colInk++
+            }
+            x to colInk
+        }.filter { it.second <= max(2, inkH / 8) }
+            .sortedBy { it.second }
+
+        for ((x, _) in candidateSplits) {
+            val op = if (strictOperatorShape) {
+                detectStrictOperatorTopology(inkMinX, x - 1, inkMinY, inkMaxY, ::isInk) ?: continue
+            } else {
+                classifyModifierOperator(inkMinX, inkMinY, x - 1, inkMaxY, ::isInk)
+            }
+            val allowedAmt = if (op == SumbreakModifierOp.MUL) 2..9 else 1..9
+            val amt = TemplateDigitRecognizer.recognizeNumberInBox(x + 1, inkMinY, inkMaxX, inkMaxY, allowedAmt, ::isInk)
+            if (amt != null) return op to amt
+        }
+        return null
+    }
+
+    /**
+     * Verifies whether a left sub-glyph has the exact 10x14 topological geometry of 'x' or '+'
+     * (and NOT any digit 1..9 such as '1' in '16' or '3' in '32').
+     */
+    private fun detectStrictOperatorTopology(
+        x0: Int,
+        x1: Int,
+        y0: Int,
+        y1: Int,
+        isInk: (Int, Int) -> Boolean,
+    ): SumbreakModifierOp? {
+        var gx0 = Int.MAX_VALUE
+        var gx1 = Int.MIN_VALUE
+        var gy0 = Int.MAX_VALUE
+        var gy1 = Int.MIN_VALUE
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                if (isInk(x, y)) {
+                    if (x < gx0) gx0 = x
+                    if (x > gx1) gx1 = x
+                    if (y < gy0) gy0 = y
+                    if (y > gy1) gy1 = y
+                }
+            }
+        }
+        val gw = gx1 - gx0 + 1
+        val gh = gy1 - gy0 + 1
+        if (gw < 4 || gh < 4) return null
+        val aspect = gw.toDouble() / gh
+        if (aspect !in 0.55..1.55) return null
+
+        // Resample onto 10x10 square operator grid
+        val n = 10
+        val grid = BooleanArray(n * n)
+        for (ny in 0 until n) {
+            val sy0 = gy0 + (ny * gh) / n
+            val sy1 = max(sy0, gy0 + ((ny + 1) * gh) / n - 1)
+            for (nx in 0 until n) {
+                val sx0 = gx0 + (nx * gw) / n
+                val sx1 = max(sx0, gx0 + ((nx + 1) * gw) / n - 1)
+                var hits = 0
+                var tot = 0
+                for (sy in sy0..sy1) {
+                    for (sx in sx0..sx1) {
+                        tot++
+                        if (isInk(sx, sy)) hits++
+                    }
+                }
+                grid[ny * n + nx] = hits * 2 >= tot
+            }
+        }
+
+        fun boxInk(xRange: IntRange, yRange: IntRange): Int {
+            var c = 0
+            for (ny in yRange) for (nx in xRange) if (grid[ny * n + nx]) c++
+            return c
+        }
+
+        val center = boxInk(3..6, 3..6)
+        if (center < 3) return null
+
+        val cTL = boxInk(0..2, 0..2)
+        val cTR = boxInk(7..9, 0..2)
+        val cBL = boxInk(0..2, 7..9)
+        val cBR = boxInk(7..9, 7..9)
+        val topValley = boxInk(4..5, 0..1)
+        val botValley = boxInk(4..5, 8..9)
+
+        // 'x': all 4 outer corners filled, center filled, top-middle & bottom-middle V-valleys empty!
+        if (cTL >= 1 && cTR >= 1 && cBL >= 1 && cBR >= 1 && topValley == 0 && botValley == 0) {
+            return SumbreakModifierOp.MUL
+        }
+
+        // '+': all 4 outer corners empty, center + all 4 cardinal arms filled!
+        val armTop = boxInk(4..5, 0..2)
+        val armBot = boxInk(4..5, 7..9)
+        val armLeft = boxInk(0..2, 4..5)
+        val armRight = boxInk(7..9, 4..5)
+        if (cTL == 0 && cTR == 0 && cBL == 0 && cBR == 0 &&
+            armTop >= 1 && armBot >= 1 && armLeft >= 1 && armRight >= 1
+        ) {
+            return SumbreakModifierOp.ADD
+        }
+
+        return null
+    }
+
+    private fun classifyModifierOperator(
+        x0: Int,
+        y0: Int,
+        x1: Int,
+        y1: Int,
+        isInk: (Int, Int) -> Boolean,
+    ): SumbreakModifierOp {
+        var gx0 = Int.MAX_VALUE
+        var gx1 = Int.MIN_VALUE
+        var gy0 = Int.MAX_VALUE
+        var gy1 = Int.MIN_VALUE
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                if (isInk(x, y)) {
+                    if (x < gx0) gx0 = x
+                    if (x > gx1) gx1 = x
+                    if (y < gy0) gy0 = y
+                    if (y > gy1) gy1 = y
+                }
+            }
+        }
+        if (gx0 >= gx1 || gy0 >= gy1) return SumbreakModifierOp.MUL
+        var cornerInk = 0
+        var axisInk = 0
+        val cx = (gx0 + gx1) / 2
+        val cy = (gy0 + gy1) / 2
+        val rx = max(1, (gx1 - gx0) / 4)
+        val ry = max(1, (gy1 - gy0) / 4)
+        for (y in gy0..gy1) {
+            for (x in gx0..gx1) {
+                if (!isInk(x, y)) continue
+                val nearAxis = abs(x - cx) <= 1 || abs(y - cy) <= 1
+                val nearCorner = abs(x - cx) >= rx && abs(y - cy) >= ry
+                if (nearCorner) cornerInk++
+                if (nearAxis) axisInk++
+            }
+        }
+        return if (cornerInk > axisInk * 0.45) SumbreakModifierOp.MUL else SumbreakModifierOp.ADD
+    }
+
+    private fun logDebug(msg: String) {
+        runCatching { android.util.Log.i("GridMaster", msg) }
     }
 }
